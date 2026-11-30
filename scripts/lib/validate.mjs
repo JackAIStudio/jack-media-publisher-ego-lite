@@ -644,6 +644,57 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
     }
   }
 
+  let douyinVideoPath = null;
+  if (job.douyin?.videoPath) {
+    if (!fs.existsSync(job.douyin.videoPath)) {
+      errors.push(`抖音指定视频文件不存在: ${job.douyin.videoPath}`);
+    } else {
+      douyinVideoPath = path.resolve(job.douyin.videoPath);
+    }
+  }
+
+  let bilibiliVideoPath = null;
+  if (job.bilibili?.videoPath) {
+    if (!fs.existsSync(job.bilibili.videoPath)) {
+      errors.push(`B 站指定视频文件不存在: ${job.bilibili.videoPath}`);
+    } else {
+      bilibiliVideoPath = path.resolve(job.bilibili.videoPath);
+    }
+  }
+
+  let wechatVideoPath = null;
+  if (job.wechat?.videoPath) {
+    if (!fs.existsSync(job.wechat.videoPath)) {
+      errors.push(`微信视频号指定视频文件不存在: ${job.wechat.videoPath}`);
+    } else {
+      wechatVideoPath = path.resolve(job.wechat.videoPath);
+    }
+  }
+
+  // 对不同于主 video 的分平台独立视频同样执行黑边错配质检
+  if (!options.skipProbe && !options.skipFrameAudit) {
+    const checkedExtras = new Set([videoMeta?.path].filter(Boolean));
+    for (const [pLabel, extraPath] of [
+      ["小红书", xhsVideoPath],
+      ["抖音", douyinVideoPath],
+      ["B 站", bilibiliVideoPath],
+      ["微信视频号", wechatVideoPath],
+      ["X", xVideoPath],
+    ]) {
+      if (!extraPath || checkedExtras.has(extraPath)) continue;
+      checkedExtras.add(extraPath);
+      const em = probeVideo(extraPath);
+      const eav = probeVideoActiveViewport(extraPath, em);
+      if (eav.status === "mismatch_error") {
+        const msg = `${pLabel}独立成片（${path.basename(extraPath)}）有效画幅方向与容器冲突（${eav.mismatchType}）：容器 ${em.width}×${em.height}，有效画面 ${eav.activeWidth}×${eav.activeHeight}。`;
+        if (allowBlackBars) warnings.push(`[已授权 allowBlackBars=true 放行] ${msg}`);
+        else errors.push(msg);
+      } else if (eav.status === "warning") {
+        warnings.push(`${pLabel}独立成片（${path.basename(extraPath)}）存在较明显对称黑边或主体帧方向异常（${eav.mismatchType}）。`);
+      }
+    }
+  }
+
   // 推导 X（Media Studio）默认封面比例（同微信视频号/小红书：竖屏 9:16 优先其次 3:4，横屏 16:9）
   const xDefaultRatio =
     orientation === "portrait"
@@ -745,6 +796,7 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
       topics: job.douyin?.topics || baseTopics.slice(0, 5),
       location: douyinLoc.location,
       locationQuery: douyinLoc.locationQuery,
+      videoPath: douyinVideoPath,
       allowContinueExisting: Boolean(job.douyin?.allowContinueExisting),
       cover3x4: covers["3x4"]?.path || null,
       cover4x3: covers["4x3"]?.path || null,
@@ -755,6 +807,7 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
       tags: biliTags.slice(0, 10),
       description: job.bilibili?.description ?? baseDescription,
       authDeclaration: job.bilibili?.authDeclaration === true, // 默认不勾选「内容为自制：未经作者允许，禁止转载」
+      videoPath: bilibiliVideoPath,
       cover4x3: covers["4x3"]?.path || null,
       cover16x9: covers["16x9"]?.path || null,
     },
@@ -764,6 +817,7 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
       shortTitle,
       location: wechatLoc.location,
       locationQuery: wechatLoc.locationQuery,
+      videoPath: wechatVideoPath,
       cover3x4: covers["3x4"]?.path || null,
       cover4x3: covers["4x3"]?.path || null,
     },

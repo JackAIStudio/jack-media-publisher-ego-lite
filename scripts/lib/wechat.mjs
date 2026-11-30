@@ -44,12 +44,13 @@ export async function wechatInspectAndInject(page, job) {
 
   const vIdx = info.inputs.findIndex((x) => x.accept.includes("video"));
   const sel = vIdx >= 0 ? `input[type="file"] >> nth=${vIdx}` : 'input[type="file"] >> nth=0';
-  await page.setInputFiles(sel, [job.video.path]);
+  const uploadPath = job.wechat.videoPath || job.video.path;
+  await page.setInputFiles(sel, [uploadPath]);
   // 激活页面防止后台页签 readyState === 0
   await bringToFront(page);
   await page.waitForTimeout(1500);
   await muteAndPausePage(page);
-  return { status: "injected", user: info.user };
+  return { status: "injected", user: info.user, videoFile: uploadPath.split("/").pop() };
 }
 
 /**

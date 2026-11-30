@@ -40,8 +40,9 @@ export async function douyinInspectAndInject(page, job) {
 
   const vIdx = info.inputs.findIndex((x) => x.accept.includes("video") || x.accept.includes("mp4"));
   const sel = vIdx >= 0 ? `input[type="file"] >> nth=${vIdx}` : 'input[type="file"] >> nth=0';
-  await page.setInputFiles(sel, [job.video.path]);
-  return { status: "injected", hadContinue: info.hasContinue };
+  const uploadPath = job.douyin.videoPath || job.video.path;
+  await page.setInputFiles(sel, [uploadPath]);
+  return { status: "injected", hadContinue: info.hasContinue, videoFile: uploadPath.split("/").pop() };
 }
 
 /**

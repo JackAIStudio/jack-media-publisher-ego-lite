@@ -45,8 +45,9 @@ export async function bilibiliInspectAndInject(page, job) {
     (x) => x.inBcc && (x.accept.includes("mp4") || x.accept.includes("video") || x.accept === "")
   );
   const sel = idx >= 0 ? `input[type="file"] >> nth=${idx}` : '.bcc-upload-wrapper input[type="file"] >> nth=0';
-  await page.setInputFiles(sel, [job.video.path]);
-  return { status: "injected", account: `${nav.uname} (mid:${nav.mid})` };
+  const uploadPath = job.bilibili.videoPath || job.video.path;
+  await page.setInputFiles(sel, [uploadPath]);
+  return { status: "injected", account: `${nav.uname} (mid:${nav.mid})`, videoFile: uploadPath.split("/").pop() };
 }
 
 /**
