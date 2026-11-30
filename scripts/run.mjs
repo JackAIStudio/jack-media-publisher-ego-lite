@@ -3,8 +3,8 @@
  * Jack 五平台发布快速通道 CLI（Fast Path Runner）
  *
  * 用法：
- *   node scripts/run.mjs --job /abs/path/job.json --stage pass1 [--platforms xhs,douyin,bilibili,wechat,x]
- *   node scripts/run.mjs --job /abs/path/job.json --stage pass2 [--platforms wechat,x]
+ *   node scripts/run.mjs --job /abs/path/job.json --stage pass1 [--platforms xhs,douyin,bilibili,wechat,wechat_mp,x]
+ *   node scripts/run.mjs --job /abs/path/job.json --stage pass2 [--platforms wechat,wechat_mp,x]
  *   node scripts/run.mjs --job /abs/path/job.json --stage finish
  *   node scripts/run.mjs --job /abs/path/job.json --dry-run
  *   node scripts/run.mjs --stage offline
@@ -37,7 +37,7 @@ function parseArgs(argv) {
       console.log(
         [
           "Usage:",
-          "  node scripts/run.mjs --job <job.json> --stage <pass1|pass2|finish> [--platforms xhs,douyin,bilibili,wechat,x]",
+          "  node scripts/run.mjs --job <job.json> --stage <pass1|pass2|finish> [--platforms xhs,douyin,bilibili,wechat,wechat_mp,x]",
           "  node scripts/run.mjs --job <job.json> --dry-run",
           "  node scripts/run.mjs --stage offline",
         ].join("\n")

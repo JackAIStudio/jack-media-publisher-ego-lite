@@ -18,6 +18,7 @@ class PublishingRules(unittest.TestCase):
             '抖音': ('内容由AI生成', '无需添加自主声明'),
             'B站': ('含AI生成内容', '内容无需标注'),
             '微信视频号': ('含AI生成内容', '无需标注'),
+            '微信公众号（贴图）': ('内容由AI生成', '无需声明'),
         }
         for platform, labels in branches.items():
             with self.subTest(platform=platform):
@@ -368,15 +369,26 @@ console.log(JSON.stringify(out));
         selectors = (ROOT / 'references/selectors.md').read_text(encoding='utf-8')
         self.assertIn('mode: "image"', skill)
         self.assertIn('finderNewLifeCreate', skill)
+        self.assertIn('createType=8', skill)
+        self.assertIn('wx_topic_link', skill)
         self.assertIn('waitForFileChooser', gotchas)
+        self.assertIn('.tool_bar', gotchas)
         self.assertIn('feature-guide__btn', selectors)
+        self.assertIn('js_upload_btn_container', selectors)
+
+        # 1b. 隐私护栏：公开代码与文档中绝不硬编码真实后台 token 或 appmsgid
+        for path in [ROOT / 'SKILL.md', ROOT / 'README.md', *sorted((ROOT / 'references').glob('*.md')), *sorted((ROOT / 'scripts').rglob('*.mjs'))]:
+            text = path.read_text(encoding='utf-8')
+            with self.subTest(privacy_file=str(path.relative_to(ROOT))):
+                self.assertNotRegex(text, r'token=\d+')
+                self.assertNotRegex(text, r'appmsgid=\d+')
 
         # 2. 校验 scripts/run.mjs 对图文模式（自动推导与显式 mode="image"）的 dry-run
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             sample_img = str(ROOT / 'fixtures/cover-3x4.png')
 
-            # 2a) 自动推导 image 模式 + 默认国内三平台 + 19 字通用标题 + 未配 BGM 预警
+            # 2a) 自动推导 image 模式 + 默认国内四端（含微信公众号贴图）+ 19 字通用标题 + 未配 BGM 预警
             job_ok = tmp / 'img_ok.json'
             job_ok.write_text(
                 json.dumps(
@@ -401,15 +413,20 @@ console.log(JSON.stringify(out));
             self.assertEqual(r_ok.returncode, 0, f'Image dry-run failed: {r_ok.stderr}\n{r_ok.stdout}')
             norm = json.loads(r_ok.stdout)['normalized']
             self.assertEqual(norm['mode'], 'image')
-            self.assertEqual(norm['platforms'], ['xhs', 'douyin', 'wechat'])
+            self.assertEqual(norm['platforms'], ['xhs', 'douyin', 'wechat', 'wechat_mp'])
             self.assertEqual(len(norm['images']), 1)
             self.assertEqual(norm['images'][0]['width'], 240)
             self.assertEqual(norm['images'][0]['height'], 320)
             self.assertEqual(norm['wechat']['location'], '不显示位置')
             self.assertEqual(norm['wechat']['title'], '12.19 示例实战小班｜1页看懂')
+            self.assertEqual(norm['wechat_mp']['title'], '12.19 示例实战小班｜1页看懂')
+            self.assertTrue(norm['wechat_mp']['reward'])
+            self.assertEqual(norm['wechat_mp']['rewardAccount'], '')
+            self.assertEqual(norm['wechat_mp']['location'], '')
+            self.assertTrue(norm['wechat_mp']['platformRecommend'])
             self.assertTrue(any('BGM' in w for w in norm['warnings']))
 
-            # 2b) 抖音图文 20 字硬拦截（21 字应报错）
+            # 2b) 抖音图文与微信公众号贴图 20 字硬拦截（21 字应报错）
             job_dy21 = tmp / 'img_dy21.json'
             job_dy21.write_text(
                 json.dumps(
@@ -431,10 +448,11 @@ console.log(JSON.stringify(out));
                 text=True,
                 check=False,
             )
-            self.assertNotEqual(r_dy21.returncode, 0, 'Expected 21-char Douyin image title to be blocked')
+            self.assertNotEqual(r_dy21.returncode, 0, 'Expected 21-char Douyin/WeChat MP image title to be blocked')
             self.assertIn('21/20', r_dy21.stderr)
+            self.assertIn('微信公众号贴图', r_dy21.stderr)
 
-            # 2c) 抖音图文显式提供 <=20 字覆写标题 + music 配置归一化通过
+            # 2c) 抖音与公众号贴图显式提供 <=20 字覆写标题 + wechat_mp 独立图片与赞赏关闭 + music 配置归一化通过
             job_override = tmp / 'img_override.json'
             job_override.write_text(
                 json.dumps(
@@ -443,9 +461,14 @@ console.log(JSON.stringify(out));
                         'title': '12.19 示例 AI 实战小班｜1页看懂',  # 21 字符，XHS 加权 <=20，视频号 <=22
                         'images': [sample_img],
                         'topics': ['AI'],
-                        'aiGenerated': False,
+                        'aiGenerated': True,
                         'douyin': {'title': '12.19 示例AI实战小班｜1页看懂', 'music': '轻柔钢琴纯音乐'},
                         'wechat': {'music': 'none'},
+                        'wechat_mp': {
+                            'title': '12.19 示例AI实战小班｜1页看懂',
+                            'images': [sample_img, sample_img],
+                            'reward': False,
+                        },
                     },
                     ensure_ascii=False,
                 ),
@@ -462,9 +485,35 @@ console.log(JSON.stringify(out));
             self.assertEqual(norm_ov['douyin']['music']['action'], 'search')
             self.assertEqual(norm_ov['douyin']['music']['query'], '轻柔钢琴纯音乐')
             self.assertEqual(norm_ov['wechat']['music']['action'], 'none')
+            self.assertEqual(len(norm_ov['wechat_mp']['images']), 2)
+            self.assertFalse(norm_ov['wechat_mp']['reward'])
             self.assertFalse(any('BGM' in w for w in norm_ov['warnings']))
 
-            # 2d) 拒绝不支持的 .gif 图片格式
+            # 2d) 视频模式误传 wechat_mp 应给出明确引导报错
+            job_video_mp = tmp / 'video_mp.json'
+            job_video_mp.write_text(
+                json.dumps(
+                    {
+                        'mode': 'video',
+                        'title': '测试视频不传公众号',
+                        'video': str(ROOT / 'fixtures/clip.mp4'),
+                        'platforms': ['wechat', 'wechat_mp'],
+                        'aiGenerated': False,
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding='utf-8',
+            )
+            r_vmp = subprocess.run(
+                ['node', str(ROOT / 'scripts/run.mjs'), '--job', str(job_video_mp), '--dry-run'],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(r_vmp.returncode, 0, 'Expected wechat_mp in video mode to be rejected')
+            self.assertIn('绑定公众号', r_vmp.stderr)
+
+            # 2e) 拒绝不支持的 .gif 图片格式
             fake_gif = tmp / 'anim.gif'
             fake_gif.write_bytes(b'GIF89a')
             job_gif = tmp / 'img_gif.json'

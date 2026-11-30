@@ -17,6 +17,9 @@ import {
   wechatImageInspectAndInject,
   wechatImageFillAndSave,
   wechatImageVerifyAndLabel,
+  wechatMpImageInspectAndInject,
+  wechatMpImageFillAndSave,
+  wechatMpImageReopenAndVerify,
   xImageInspectAndInject,
   xImageFillAndVerify,
   bilibiliDynamicInspectAndInject,
@@ -201,6 +204,7 @@ async function runPass1(ctx, job) {
         xhs: xhsImageInspectAndInject,
         douyin: douyinImageInspectAndInject,
         wechat: wechatImageInspectAndInject,
+        wechat_mp: wechatMpImageInspectAndInject,
         x: xImageInspectAndInject,
         bilibili: bilibiliDynamicInspectAndInject,
       }
@@ -236,12 +240,13 @@ async function runPass1(ctx, job) {
   await Promise.all(job.platforms.map((key) => muteAndPausePage(pageMap[key])));
 
   // 按黄金顺序执行填稿存草稿
-  const fillOrder = ["xhs", "douyin", "bilibili", "wechat", "x"].filter((k) => job.platforms.includes(k));
+  const fillOrder = ["xhs", "douyin", "bilibili", "wechat", "wechat_mp", "x"].filter((k) => job.platforms.includes(k));
   const fillHandlers = isImageMode
     ? {
         xhs: xhsImageFillAndSave,
         douyin: douyinImageFillAndSave,
         wechat: wechatImageFillAndSave,
+        wechat_mp: wechatMpImageFillAndSave,
         x: xImageFillAndVerify,
         bilibili: bilibiliDynamicFillAndVerify,
       }
@@ -300,6 +305,7 @@ async function runPass2(ctx, job) {
       if (key === "xhs") results[key] = await xhsImageReopenAndVerify(page, job);
       else if (key === "douyin") results[key] = await douyinImageReopenAndVerify(page, job);
       else if (key === "wechat") results[key] = await wechatImageVerifyAndLabel(task, page, job);
+      else if (key === "wechat_mp") results[key] = await wechatMpImageReopenAndVerify(page, job);
       else if (key === "x") results[key] = await xImageFillAndVerify(page, job);
       else if (key === "bilibili") results[key] = { status: "ok", note: "B 站动态无草稿箱，已在 Pass 1 保留原发布页交接。" };
     } else {

@@ -158,6 +158,13 @@ const isPanelActive = id =>
 - **独立图文标题**：`input[placeholder*="填写标题"]`（上限 22 字符）。
 - **背景音乐更换**：点击 `.bgm-form-content-wrap` 外层的 `.link-display-wrap` 展开 `.link-list-options`；不加音乐时点击「不添加音乐」，搜歌时在 `input[placeholder*="搜索歌名"]` 逐字 `keyboard.type()` 并点击 `.weui-desktop-search__btn` + Enter。命中结果后**不能只点 `.song-info`（仅试听）**，必须找到包含「选择」按钮的整行容器，hover 后点击该行右侧「选择」按钮，并确认 `.bgm-form-content-wrap` 文本更新且 `.link-list-options` 已收起（防止遮挡下方「视频标注」和「保存草稿」）。
 
+### 微信公众号贴图（`mp.weixin.qq.com`，`createType=8`，2026-11-30 实测）
+- **登录与入口**：访问 `https://mp.weixin.qq.com/` 后从当前 URL 读取动态 `token` 参数，直达贴图新建页 `cgi-bin/appmsg?t=media/appmsg_edit_v2&action=edit&isNew=1&type=77&createType=8&token=<token>&lang=zh_CN`。
+- **传图控件**：页面存在多个隐藏 `<input type="file">`，须精准使用贴图上传区内的 `.js_upload_btn_container input[type="file"]`（`multiple: true`）批量注入；上传完成后在 `.image-selector__bottom-list-item` 核对缩略图数量与 `mmbiz.qpic.cn` 背景图 URL，首图封面在 `.select-cover__preview` 回读。
+- **标题与正文（ProseMirror）**：标题框 `.title-editor__input .ProseMirror`（≤ 20 字）、正文框 `.share-text__input .ProseMirror`（≤ 1000 字）。传完图后须先对容器 `scrollIntoView({ block: "center" })` 避开底部固定 `.tool_bar` 遮挡点击；文末 `#话题` 须**逐个 `keyboard.insertText("#词")` + `keyboard.press("Space")`**，逐一核对生成 `<a class="wx_topic_link" data-topic="1">` 真实话题实体。
+- **创作来源 / 赞赏 / 平台推荐**：点击对应设置行打开 `.weui-desktop-dialog`——「创作来源」内按二元原则选「内容由AI生成」或保持未添加；「赞赏」新建默认「不开启」，可切「赞赏作者」并优先点「最近使用」快捷账户（绝不硬编码私名）、勾选协议后点「确定」；「平台推荐」通过 `input[name="not_recommend"]` 未勾选确认已开启。
+- **存草稿与复开**：点击 `#js_submit button`（「保存为草稿」，绝不点 `.mass_send`）并等待 URL 出现 `appmsgid=` 与「已保存」提示；复查时先查草稿箱列表 `action=list_card&type=77&token=<token>`，再凭 `appmsgid` 直达 `action=edit&type=77&appmsgid=<id>`（或悬停草稿卡片点「编辑」图标，切勿直接点击卡片标题进入只读预览页）。
+
 ### X 原生发帖与 B 站动态（按需）
 - **X（`x.com/compose/post`）**：图片通过 `input[data-testid="fileInput"] >> nth=0` 注入（≤ 4 张）；推文框 `[data-testid="tweetTextarea_0"]` 默认留空，绝不点击 `[data-testid="tweetButton"]` 或 `[data-testid="scheduleOption"]`。
 - **B 站动态（`t.bilibili.com`）**：先带 `{ credentials: "include" }` 调 `nav` 验登录态；挂 `waitForFileChooser()` 点击 `.bili-dyn-publishing__tools__item.pic` 传图；选填标题填 `input.bili-dyn-publishing__title__input`（≤ 20 字），正文填 `.bili-dyn-publishing .bili-rich-textarea__inner`，无草稿箱直接留页交接。

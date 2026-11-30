@@ -256,8 +256,9 @@ export function probeImage(imgPath) {
   return { path: abs, width: w, height: h, ratio: h > 0 ? Number((w / h).toFixed(3)) : 0 };
 }
 
-const VALID_PLATFORMS = ["xhs", "douyin", "bilibili", "wechat", "x"];
-const DEFAULT_IMAGE_PLATFORMS = ["xhs", "douyin", "wechat"];
+const VALID_VIDEO_PLATFORMS = ["xhs", "douyin", "bilibili", "wechat", "x"];
+const VALID_IMAGE_PLATFORMS = ["xhs", "douyin", "wechat", "wechat_mp", "x", "bilibili"];
+const DEFAULT_IMAGE_PLATFORMS = ["xhs", "douyin", "wechat", "wechat_mp"];
 const ALLOWED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".bmp"]);
 export const WECHAT_NO_LOCATION = "不显示位置";
 
@@ -338,16 +339,21 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
   }
   const title = (job.title || "").trim();
 
+  const validPlatforms = isImageMode ? VALID_IMAGE_PLATFORMS : VALID_VIDEO_PLATFORMS;
   const platforms = Array.isArray(job.platforms) && job.platforms.length
     ? job.platforms
-    : (isImageMode ? [...DEFAULT_IMAGE_PLATFORMS] : [...VALID_PLATFORMS]);
+    : (isImageMode ? [...DEFAULT_IMAGE_PLATFORMS] : [...VALID_VIDEO_PLATFORMS]);
   for (const p of platforms) {
-    if (!VALID_PLATFORMS.includes(p)) {
-      errors.push(`未知平台标识 "${p}"，仅支持: ${VALID_PLATFORMS.join(", ")}`);
+    if (!validPlatforms.includes(p)) {
+      if (!isImageMode && p === "wechat_mp") {
+        errors.push('wechat_mp（微信公众号贴图）仅支持原生图文模式（mode="image"）；短视频请发 wechat（微信视频号）并绑定公众号。');
+      } else {
+        errors.push(`未知平台标识 "${p}"，${isImageMode ? "图文" : "视频"}模式仅支持: ${validPlatforms.join(", ")}`);
+      }
     }
   }
 
-  // 标题硬上限检查（注意：抖音视频上限 30，抖音图文实测上限 20；微信视频号图文独立标题上限 22；B 站动态标题上限 20）
+  // 标题硬上限检查（注意：抖音视频上限 30，抖音图文实测上限 20；微信视频号图文独立标题上限 22；微信公众号贴图上限 20；B 站动态标题上限 20）
   const xhsWeight = calcXhsTitleWeight(title);
   const dyLen = calcDouyinTitleLength(title);
   const dyLimit = isImageMode ? 20 : 30;
@@ -355,6 +361,8 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
   const biliLimit = isImageMode ? 20 : 80;
   const wechatTitle = (job.wechat?.title || title).trim();
   const wechatTitleLen = [...wechatTitle].length;
+  const wechatMpTitle = (job.wechat_mp?.title || title).trim();
+  const wechatMpTitleLen = [...wechatMpTitle].length;
 
   if (platforms.includes("xhs") && xhsWeight > 20 && !job.xhs?.title) {
     errors.push(`小红书标题加权计数为 ${xhsWeight}/20（超限），请在 job.xhs.title 显式提供协商后的小红书标题。`);
@@ -374,6 +382,9 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
   }
   if (isImageMode && platforms.includes("wechat") && wechatTitleLen > 22) {
     errors.push(`微信视频号图文标题字数为 ${wechatTitleLen}/22（超限），请在 job.wechat.title 显式提供 ≤22 字标题。`);
+  }
+  if (isImageMode && platforms.includes("wechat_mp") && wechatMpTitleLen > 20) {
+    errors.push(`微信公众号贴图标题字数为 ${wechatMpTitleLen}/20（超限），请在 job.wechat_mp.title 显式提供 ≤20 字标题。`);
   }
   if (platforms.includes("bilibili") && biliLen > biliLimit && !job.bilibili?.title) {
     errors.push(`B 站${isImageMode ? "图文动态" : ""}标题字数为 ${biliLen}/${biliLimit}（超限）。`);
@@ -431,6 +442,8 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
       const sizeBytes = fs.statSync(abs).size;
       if (platforms.includes("wechat") && sizeBytes > 20 * 1024 * 1024) {
         errors.push(`微信视频号图文单张图片不能超过 20 MB: ${abs} (${(sizeBytes / 1024 / 1024).toFixed(2)} MB)`);
+      } else if (platforms.includes("wechat_mp") && sizeBytes > 20 * 1024 * 1024) {
+        errors.push(`微信公众号贴图单张图片不能超过 20 MB: ${abs} (${(sizeBytes / 1024 / 1024).toFixed(2)} MB)`);
       } else if (platforms.includes("xhs") && sizeBytes > 32 * 1024 * 1024) {
         errors.push(`小红书图文单张图片不能超过 32 MB: ${abs} (${(sizeBytes / 1024 / 1024).toFixed(2)} MB)`);
       } else if (platforms.includes("douyin") && sizeBytes > 50 * 1024 * 1024) {
@@ -440,6 +453,33 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
         ? { path: abs, width: 0, height: 0, ratio: 0 }
         : probeImage(abs);
       imageMetas.push({ ...meta, sizeBytes });
+    }
+
+    // 可选：微信公众号贴图支持独立图片列表（例如小红书发脱敏图、公众号发完整实证图）
+    let mpImageMetas = imageMetas;
+    if (Array.isArray(job.wechat_mp?.images) && job.wechat_mp.images.length) {
+      if (job.wechat_mp.images.length > 20) {
+        errors.push(`微信公众号贴图单次最多支持 20 张图片，当前 job.wechat_mp.images 提供了 ${job.wechat_mp.images.length} 张。`);
+      }
+      mpImageMetas = [];
+      for (const imgPath of job.wechat_mp.images) {
+        const abs = path.resolve(String(imgPath || ""));
+        if (!fs.existsSync(abs)) {
+          errors.push(`微信公众号贴图图片不存在: ${abs}`);
+          continue;
+        }
+        const ext = path.extname(abs).toLowerCase();
+        if (!ALLOWED_IMAGE_EXTS.has(ext)) {
+          errors.push(`微信公众号贴图图片格式不支持 (${ext})：${abs}`);
+          continue;
+        }
+        const sizeBytes = fs.statSync(abs).size;
+        if (sizeBytes > 20 * 1024 * 1024) {
+          errors.push(`微信公众号贴图单张图片不能超过 20 MB: ${abs} (${(sizeBytes / 1024 / 1024).toFixed(2)} MB)`);
+        }
+        const meta = options.skipProbe ? { path: abs, width: 0, height: 0, ratio: 0 } : probeImage(abs);
+        mpImageMetas.push({ ...meta, sizeBytes });
+      }
     }
 
     if (errors.length) {
@@ -463,10 +503,11 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
       Object.prototype.hasOwnProperty.call(job, "location") ||
       (job.xhs && Object.prototype.hasOwnProperty.call(job.xhs, "location")) ||
       (job.douyin && Object.prototype.hasOwnProperty.call(job.douyin, "location")) ||
-      (job.wechat && Object.prototype.hasOwnProperty.call(job.wechat, "location"));
+      (job.wechat && Object.prototype.hasOwnProperty.call(job.wechat, "location")) ||
+      (job.wechat_mp && Object.prototype.hasOwnProperty.call(job.wechat_mp, "location"));
     if (!hasExplicitLocation && platforms.some((p) => ["xhs", "douyin", "wechat"].includes(p))) {
       warnings.push(
-        "未显式声明 location（小红书/抖音将留空不填，微信视频号将从默认本机城市切为「不显示位置」）；地点绝不写死，开工前请先向作者确认本次是否添加地点及具体地标。"
+        "未显式声明 location（小红书/抖音/公众号贴图将留空不填，微信视频号将从默认本机城市切为「不显示位置」）；地点绝不写死，开工前请先向作者确认本次是否添加地点及具体地标。"
       );
     }
 
@@ -475,6 +516,7 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
     const xhsLoc = resolvePlatformLocation(job.xhs, topLocation, topLocationQuery, false);
     const douyinLoc = resolvePlatformLocation(job.douyin, topLocation, topLocationQuery, false);
     const wechatLoc = resolvePlatformLocation(job.wechat, topLocation, topLocationQuery, true);
+    const wechatMpLoc = resolvePlatformLocation(job.wechat_mp, topLocation, topLocationQuery, false);
 
     const douyinMusic = resolvePlatformMusic(job.douyin, job.music);
     const wechatMusic = resolvePlatformMusic(job.wechat, job.music);
@@ -497,7 +539,7 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
       platforms,
       title,
       description: baseDescription,
-      titleMetrics: { xhsWeight, dyLen, dyLimit, wechatTitleLen, biliLen, biliLimit },
+      titleMetrics: { xhsWeight, dyLen, dyLimit, wechatTitleLen, wechatMpTitleLen, biliLen, biliLimit },
       images: imageMetas,
       video: null,
       covers: {},
@@ -529,6 +571,17 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
         location: wechatLoc.location,
         locationQuery: wechatLoc.locationQuery,
         music: wechatMusic,
+      },
+      wechat_mp: {
+        title: wechatMpTitle,
+        description: job.wechat_mp?.description ?? baseDescription,
+        topics: job.wechat_mp?.topics || baseTopics.slice(0, 5),
+        images: mpImageMetas,
+        location: wechatMpLoc.location,
+        locationQuery: wechatMpLoc.locationQuery,
+        reward: job.wechat_mp?.reward !== false,
+        rewardAccount: typeof job.wechat_mp?.rewardAccount === "string" ? job.wechat_mp.rewardAccount.trim() : "",
+        platformRecommend: job.wechat_mp?.platformRecommend !== false,
       },
       bilibili: {
         title: (job.bilibili?.title || title).trim(),

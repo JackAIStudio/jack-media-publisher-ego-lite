@@ -12,6 +12,7 @@ export const DOUYIN_IMAGE_URL =
   "https://creator.douyin.com/creator-micro/content/upload?default-tab=3&enter_from=publish";
 export const WECHAT_IMAGE_URL = "https://channels.weixin.qq.com/platform/post/finderNewLifeCreate";
 export const WECHAT_DRAFT_LIST_URL = "https://channels.weixin.qq.com/platform/post/draftListManager";
+export const WECHAT_MP_HOME_URL = "https://mp.weixin.qq.com/";
 export const X_COMPOSE_URL = "https://x.com/compose/post";
 export const BILI_DYNAMIC_URL = "https://t.bilibili.com/";
 
@@ -19,6 +20,7 @@ export const IMAGE_PLATFORM_URLS = {
   xhs: XHS_IMAGE_URL,
   douyin: DOUYIN_IMAGE_URL,
   wechat: WECHAT_IMAGE_URL,
+  wechat_mp: WECHAT_MP_HOME_URL,
   x: X_COMPOSE_URL,
   bilibili: BILI_DYNAMIC_URL,
 };
@@ -1366,7 +1368,432 @@ export async function wechatImageVerifyAndLabel(task, origPage, job) {
 }
 
 // ============================================================================
-// 4. 可选：X 原生图文发帖（x.com/compose/post）与 B 站图文动态（t.bilibili.com）
+// 4. 微信公众号 · 贴图（mp.weixin.qq.com，createType=8）
+// ============================================================================
+
+function getMpImagePaths(job) {
+  const list = job.wechat_mp?.images?.length ? job.wechat_mp.images : job.images || [];
+  return list.map((img) => img.path);
+}
+
+/**
+ * 在微信公众号贴图编辑器内按字段标签定位右侧操作触发器坐标。
+ */
+async function findMpSettingRowPoint(page, labelText) {
+  return page.evaluate((lbl) => {
+    const candidates = [...document.querySelectorAll("div, span, p, label, a")].filter((el) => {
+      if (el.children.length > 1) return false;
+      const t = (el.innerText || el.textContent || "").trim();
+      const r = el.getBoundingClientRect();
+      return t === lbl && r.width > 10 && r.height > 8 && r.height < 60;
+    });
+    const labelEl = candidates[0];
+    if (!labelEl) return null;
+    let row = labelEl.parentElement;
+    for (let i = 0; i < 4 && row; i++) {
+      const rr = row.getBoundingClientRect();
+      if (rr.width > 220 && rr.height >= 24 && rr.height <= 90) break;
+      row = row.parentElement;
+    }
+    const target = row || labelEl;
+    target.scrollIntoView({ block: "center", behavior: "instant" });
+    const r = target.getBoundingClientRect();
+    return {
+      rowText: (target.innerText || "").replace(/\s+/g, " ").trim(),
+      x: Math.round(r.right - Math.min(80, r.width * 0.25)),
+      y: Math.round(r.top + r.height / 2),
+    };
+  }, labelText);
+}
+
+export async function wechatMpImageInspectAndInject(page, job) {
+  await bringToFront(page);
+  await page.waitForLoadState("networkidle").catch(() => {});
+  await page.waitForTimeout(1200);
+
+  const homeInfo = await page.evaluate(() => {
+    const u = new URL(location.href);
+    const token = u.searchParams.get("token") || "";
+    const text = (document.body?.innerText || "").replace(/\s+/g, " ");
+    const account =
+      document.querySelector(".weui-desktop-account__nickname, .account_name")?.textContent?.trim() || "";
+    return { url: location.href, token, account, textHead: text.slice(0, 220) };
+  });
+
+  if (!homeInfo.token || !homeInfo.url.includes("mp.weixin.qq.com")) {
+    return makeHandoff("login", "微信公众号后台未登录或会话已失效，请先扫码登录 mp.weixin.qq.com。", {
+      info: homeInfo,
+    });
+  }
+
+  const createUrl = `https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit_v2&action=edit&isNew=1&type=77&createType=8&token=${encodeURIComponent(homeInfo.token)}&lang=zh_CN`;
+  await page.goto(createUrl, { timeout: 25000 });
+  await page.waitForSelector('.js_upload_btn_container input[type="file"]', {
+    state: "attached",
+    timeout: 15000,
+  });
+
+  const paths = getMpImagePaths(job);
+  await page.setInputFiles('.js_upload_btn_container input[type="file"]', paths);
+
+  const deadline = Date.now() + 30000;
+  let uploadedCount = 0;
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(1000);
+    uploadedCount = await page.evaluate(() => {
+      const items = [...document.querySelectorAll(".image-selector__bottom-list-item")];
+      return items.filter((el) => {
+        const bg = getComputedStyle(el).backgroundImage || "";
+        return bg.includes("mmbiz.qpic.cn") || bg.includes("http");
+      }).length;
+    });
+    if (uploadedCount >= paths.length) break;
+  }
+
+  if (uploadedCount < paths.length) {
+    return makeFallback(
+      "upload_images",
+      `微信公众号贴图图片上传超时或数量不足（已上传 ${uploadedCount}/${paths.length}）`,
+      await collectLightDiagnostics(page)
+    );
+  }
+
+  return {
+    status: "injected",
+    account: homeInfo.account,
+    imageCount: uploadedCount,
+  };
+}
+
+export async function wechatMpImageFillAndSave(page, job) {
+  let step = "title";
+  try {
+    await bringToFront(page);
+    const mp = job.wechat_mp;
+
+    // 1. 标题：必须先滚到视口中央，避开底部 fixed .tool_bar 拦截点击
+    await page.evaluate(() => {
+      document.querySelector(".title-editor__input")?.scrollIntoView({ block: "center", behavior: "instant" });
+    });
+    await page.waitForTimeout(250);
+    await page.click(".title-editor__input .ProseMirror", { label: "focus WeChat MP title" });
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.insertText(mp.title);
+    await page.waitForTimeout(250);
+
+    // 2. 正文与话题实体：正文逐行写入；文末话题逐个 insertText + Space 触发 wx_topic_link 实体转化
+    step = "description_and_topics";
+    await page.evaluate(() => {
+      document.querySelector(".share-text__input")?.scrollIntoView({ block: "center", behavior: "instant" });
+    });
+    await page.waitForTimeout(250);
+    await page.click(".share-text__input .ProseMirror", { label: "focus WeChat MP description" });
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await page.waitForTimeout(150);
+
+    const descLines = mp.description ? String(mp.description).split(/\r?\n/) : [];
+    for (let i = 0; i < descLines.length; i++) {
+      if (descLines[i]) await page.keyboard.insertText(descLines[i]);
+      if (i < descLines.length - 1 || mp.topics.length) {
+        await page.keyboard.press("Enter");
+        await page.waitForTimeout(70);
+      }
+    }
+    if (descLines.length && mp.topics.length) {
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(70);
+    }
+    for (const rawTopic of mp.topics || []) {
+      const t = `#${String(rawTopic).replace(/^#/, "").trim()}`;
+      if (t.length <= 1) continue;
+      await page.keyboard.insertText(t);
+      await page.waitForTimeout(150);
+      await page.keyboard.press("Space");
+      await page.waitForTimeout(250);
+    }
+    await page.waitForTimeout(350);
+
+    // 3. 创作来源（极简二元原则：含 AI 辅助渲染/生成勾「内容由AI生成」；不含 AI 保持默认未添加/无需声明）
+    step = "claim_source";
+    let claimResult = "未添加（非 AI 生成内容）";
+    if (job.aiGenerated) {
+      const rowPt = await findMpSettingRowPoint(page, "创作来源");
+      if (!rowPt) throw new Error("未在公众号贴图页找到「创作来源」设置行");
+      if (!rowPt.rowText.includes("内容由AI生成")) {
+        await page.waitForTimeout(200);
+        await page.mouse.click(rowPt.x, rowPt.y, { label: "open WeChat MP claim source" });
+        await page.waitForTimeout(700);
+        const optPt = await page.evaluate(() => {
+          const dialogs = [...document.querySelectorAll('.weui-desktop-dialog, [role="dialog"], .dialog')]
+            .filter((d) => d.getBoundingClientRect().height > 120);
+          const scope = dialogs[dialogs.length - 1] || document;
+          const label = [...scope.querySelectorAll("label, span, div")].find(
+            (el) => el.children.length <= 1 && (el.innerText || "").trim() === "内容由AI生成" && el.getBoundingClientRect().height > 0
+          );
+          if (!label) return null;
+          const r = label.getBoundingClientRect();
+          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+        });
+        if (!optPt) throw new Error("未在「创作来源」弹窗中找到「内容由AI生成」选项");
+        await page.mouse.click(optPt.x, optPt.y, { label: "select AI generated claim" });
+        await page.waitForTimeout(400);
+        const confirmPt = await page.evaluate(() => {
+          const dialogs = [...document.querySelectorAll('.weui-desktop-dialog, [role="dialog"], .dialog')]
+            .filter((d) => d.getBoundingClientRect().height > 120);
+          const scope = dialogs[dialogs.length - 1];
+          if (!scope) return null;
+          const btn = [...scope.querySelectorAll("button, a.weui-desktop-btn")].find(
+            (el) => ["确定", "确认", "保存"].includes((el.innerText || "").trim()) && el.getBoundingClientRect().height > 0
+          );
+          if (!btn) return null;
+          const r = btn.getBoundingClientRect();
+          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+        });
+        if (confirmPt) {
+          await page.mouse.click(confirmPt.x, confirmPt.y, { label: "confirm WeChat MP claim source" });
+          await page.waitForTimeout(500);
+        }
+      }
+      claimResult = "内容由AI生成";
+    }
+
+    // 4. 赞赏开关（默认开启，可通过 job.wechat_mp.reward=false 关闭；绝不硬编码个人账户名）
+    step = "reward";
+    let rewardNote = mp.reward ? "已尝试开启" : "按配置保持不开启";
+    if (mp.reward) {
+      const rewardPt = await findMpSettingRowPoint(page, "赞赏");
+      if (!rewardPt) {
+        rewardNote = "页面未展示「赞赏」项（可能账号未开通），已跳过";
+      } else if (rewardPt.rowText.includes("不开启")) {
+        await page.waitForTimeout(200);
+        await page.mouse.click(rewardPt.x, rewardPt.y, { label: "open WeChat MP reward modal" });
+        await page.waitForTimeout(700);
+        const modalInfo = await page.evaluate((preferredAccount) => {
+          const dialogs = [...document.querySelectorAll('.weui-desktop-dialog, [role="dialog"], .dialog')]
+            .filter((d) => d.getBoundingClientRect().height > 120);
+          const scope = dialogs[dialogs.length - 1];
+          if (!scope) return { found: false };
+          const findCenter = (el) => {
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0
+              ? { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
+              : null;
+          };
+          const authorOpt = [...scope.querySelectorAll("label, span, div")].find(
+            (el) => el.children.length <= 1 && (el.innerText || "").trim() === "赞赏作者" && el.getBoundingClientRect().height > 0
+          );
+          const input = scope.querySelector('input[type="text"], input:not([type])');
+          // 寻找「最近使用」右侧快捷账户链接（绝不写死具体名称）
+          const recentContainer = [...scope.querySelectorAll("div, p, span")].find(
+            (el) => (el.innerText || "").includes("最近使用") && el.getBoundingClientRect().height < 60
+          );
+          const recentLink = recentContainer?.querySelector("a, span:last-child");
+          const recentText = (recentLink?.innerText || "").replace(/^最近使用\s*/, "").trim();
+          const agreeCheckbox = scope.querySelector('input[type="checkbox"]');
+          const agreeLabel =
+            agreeCheckbox?.closest("label") ||
+            [...scope.querySelectorAll("label, span, div")].find((el) =>
+              (el.innerText || "").includes("我已阅读并同意")
+            );
+          const okBtn = [...scope.querySelectorAll("button, a.weui-desktop-btn")].find(
+            (el) => (el.innerText || "").trim() === "确定" && el.getBoundingClientRect().height > 0
+          );
+          return {
+            found: true,
+            authorPt: findCenter(authorOpt),
+            inputVal: input?.value?.trim() || "",
+            inputPt: findCenter(input),
+            recentPt: recentText ? findCenter(recentLink) : null,
+            recentText,
+            preferredAccount,
+            agreeChecked: !!agreeCheckbox?.checked,
+            agreePt: findCenter(agreeLabel || agreeCheckbox),
+            okPt: findCenter(okBtn),
+          };
+        }, mp.rewardAccount || "");
+
+        if (modalInfo.found) {
+          if (modalInfo.authorPt) {
+            await page.mouse.click(modalInfo.authorPt.x, modalInfo.authorPt.y, { label: "select reward author" });
+            await page.waitForTimeout(300);
+          }
+          if (mp.rewardAccount && modalInfo.inputPt) {
+            await page.mouse.click(modalInfo.inputPt.x, modalInfo.inputPt.y, { label: "focus reward account input" });
+            await page.keyboard.press("ControlOrMeta+a");
+            await page.keyboard.insertText(mp.rewardAccount);
+            await page.waitForTimeout(350);
+          } else if (!modalInfo.inputVal && modalInfo.recentPt) {
+            await page.mouse.click(modalInfo.recentPt.x, modalInfo.recentPt.y, { label: "pick recent reward account" });
+            await page.waitForTimeout(350);
+          }
+          if (!modalInfo.agreeChecked && modalInfo.agreePt) {
+            await page.mouse.click(modalInfo.agreePt.x, modalInfo.agreePt.y, { label: "agree reward terms" });
+            await page.waitForTimeout(250);
+          }
+          if (modalInfo.okPt) {
+            await page.mouse.click(modalInfo.okPt.x, modalInfo.okPt.y, { label: "confirm WeChat MP reward" });
+            await page.waitForTimeout(600);
+          }
+          const afterRow = await findMpSettingRowPoint(page, "赞赏");
+          rewardNote = afterRow?.rowText || "已提交赞赏设置";
+        } else {
+          rewardNote = "未检测到赞赏弹窗，保留原状";
+        }
+      } else {
+        rewardNote = rewardPt.rowText;
+      }
+    }
+
+    // 5. 位置信息说明（绝不写死地标）
+    const locationNote = mp.location
+      ? `已请求位置「${mp.location}」，请在交接页「位置」中手动确认精确 POI`
+      : "未添加（遵循地点不写死原则）";
+
+    // 6. 保存为草稿（只点 #js_submit button，严禁触碰 .mass_send）
+    step = "save_draft";
+    await page.click("#js_submit button", { label: "save WeChat MP draft" });
+
+    let appmsgid = "";
+    const saveDeadline = Date.now() + 12000;
+    while (Date.now() < saveDeadline) {
+      await page.waitForTimeout(600);
+      const st = await page.evaluate(() => ({
+        appmsgid: new URL(location.href).searchParams.get("appmsgid") || "",
+        saved: (document.body?.innerText || "").includes("已保存"),
+      }));
+      if (st.appmsgid) {
+        appmsgid = st.appmsgid;
+        if (st.saved) break;
+      }
+    }
+    if (!appmsgid) {
+      throw new Error("点击「保存为草稿」后未在 URL 中检测到 appmsgid，请检查页面校验提示");
+    }
+
+    const summary = await page.evaluate(() => {
+      const descEl = document.querySelector(".share-text__input .ProseMirror");
+      return {
+        url: location.href,
+        title: document.querySelector(".title-editor__input .ProseMirror")?.innerText?.trim() || "",
+        topicLinks: [...(descEl?.querySelectorAll("a.wx_topic_link, a[data-topic]") || [])].map((a) =>
+          (a.innerText || "").trim()
+        ),
+        imageCount: document.querySelectorAll(".image-selector__bottom-list-item").length,
+        notRecommendChecked: !!document.querySelector('input[name="not_recommend"]')?.checked,
+      };
+    });
+
+    return {
+      status: "ok",
+      appmsgid,
+      claimResult,
+      rewardNote,
+      locationNote,
+      summary,
+    };
+  } catch (err) {
+    return makeFallback(step, err, await collectLightDiagnostics(page));
+  }
+}
+
+export async function wechatMpImageReopenAndVerify(page, job) {
+  let step = "extract_ids";
+  try {
+    await bringToFront(page);
+    const mp = job.wechat_mp;
+    const expectedPaths = getMpImagePaths(job);
+
+    const ids = await page.evaluate(() => {
+      const u = new URL(location.href);
+      return {
+        url: location.href,
+        token: u.searchParams.get("token") || "",
+        appmsgid: u.searchParams.get("appmsgid") || "",
+      };
+    });
+    if (!ids.token || !ids.appmsgid) {
+      throw new Error(`当前公众号页缺少 token 或 appmsgid (${ids.url})，请确认 Pass 1 是否已成功保存草稿`);
+    }
+
+    // 1. 先查草稿箱列表确认已落盘（不直接点标题以免误入只读预览页）
+    step = "check_draft_list";
+    const listUrl = `https://mp.weixin.qq.com/cgi-bin/appmsg?begin=0&count=10&type=77&action=list_card&token=${encodeURIComponent(ids.token)}&lang=zh_CN`;
+    await page.goto(listUrl, { timeout: 25000 });
+    await page.waitForLoadState("networkidle").catch(() => {});
+    await page.waitForTimeout(1200);
+
+    const listFound = await page.evaluate(
+      (t) => (document.body?.innerText || "").includes(t),
+      mp.title
+    );
+
+    // 2. 按 appmsgid 直接复开编辑页（保持原页签为最终交接页）
+    step = "reopen_editor";
+    const editUrl = `https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit&action=edit&type=77&appmsgid=${encodeURIComponent(ids.appmsgid)}&token=${encodeURIComponent(ids.token)}&lang=zh_CN`;
+    await page.goto(editUrl, { timeout: 25000 });
+    await page.waitForSelector(".title-editor__input .ProseMirror", { state: "visible", timeout: 15000 });
+    await page.waitForTimeout(1500);
+
+    step = "readback";
+    const verified = await page.evaluate(() => {
+      const titleEl = document.querySelector(".title-editor__input .ProseMirror");
+      const descEl = document.querySelector(".share-text__input .ProseMirror");
+      const topicLinks = [...(descEl?.querySelectorAll("a.wx_topic_link, a[data-topic]") || [])].map((a) =>
+        (a.innerText || "").trim()
+      );
+      const imgUrls = [...document.querySelectorAll(".image-selector__bottom-list-item")].map((el) =>
+        getComputedStyle(el).backgroundImage.replace(/^url\(["']?|["']?\)$/g, "")
+      );
+      const coverEl = document.querySelector(".select-cover__preview");
+      const coverBg = coverEl ? getComputedStyle(coverEl).backgroundImage : "";
+      const notRecChecked = !!document.querySelector('input[name="not_recommend"]')?.checked;
+      const bodyText = (document.body?.innerText || "").replace(/\s+/g, " ");
+      return {
+        url: location.href,
+        appmsgid: new URL(location.href).searchParams.get("appmsgid") || "",
+        title: titleEl?.innerText?.trim() || "",
+        descLen: (descEl?.innerText || "").trim().length,
+        topicLinks,
+        imageCount: imgUrls.length,
+        validCdnImages: imgUrls.filter((u) => u.includes("mmbiz.qpic.cn") || u.includes("http")).length,
+        hasCover: coverBg.includes("mmbiz.qpic.cn") || coverBg.includes("http"),
+        hasAiClaim: bodyText.includes("内容由AI生成"),
+        rewardOpen: bodyText.includes("账户：") && !bodyText.includes("赞赏 不开启"),
+        locationEmpty: bodyText.includes("添加当前位置信息"),
+        platformRecommendOpen: !notRecChecked,
+      };
+    });
+
+    const issues = [];
+    if (!listFound) issues.push("公众号草稿箱列表未检索到本条贴图标题");
+    if (verified.title !== mp.title) issues.push(`标题不一致: 期望 "${mp.title}"，实际 "${verified.title}"`);
+    if (verified.validCdnImages < expectedPaths.length) {
+      issues.push(`复开后有效图片数不足: 期望 ${expectedPaths.length}，实际 ${verified.validCdnImages}`);
+    }
+    if (!verified.hasCover) issues.push("首图默认封面未绑定有效图片");
+    const expectedTopics = (mp.topics || []).map((t) => `#${String(t).replace(/^#/, "").trim()}`).filter((t) => t.length > 1);
+    const missingTopics = expectedTopics.filter((t) => !verified.topicLinks.includes(t));
+    if (missingTopics.length) issues.push(`以下话题未落成真实 wx_topic_link 实体: ${missingTopics.join(" ")}`);
+    if (job.aiGenerated && !verified.hasAiClaim) issues.push("创作来源未正确保存为「内容由AI生成」");
+    if (mp.platformRecommend && !verified.platformRecommendOpen) issues.push("平台推荐未保持已开启");
+
+    return {
+      status: issues.length ? "needs_agent_fallback" : "ok",
+      failedStep: issues.length ? "verify" : null,
+      issues,
+      listFound,
+      verified,
+    };
+  } catch (err) {
+    return makeFallback(step, err, await collectLightDiagnostics(page));
+  }
+}
+
+// ============================================================================
+// 5. 可选：X 原生图文发帖（x.com/compose/post）与 B 站图文动态（t.bilibili.com）
 // ============================================================================
 
 export async function xImageInspectAndInject(page, job) {
