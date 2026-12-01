@@ -175,7 +175,7 @@ ASCII 字符（含英文字母、数字、空格、半角标点）  每个算 0.
 | 维度 | 小红书图文 | 抖音图文 | 微信视频号图文 | 微信公众号贴图（`wechat_mp`） | X 原生发帖（按需） | B 站图文动态（按需） |
 |---|---|---|---|---|---|---|
 | **后台入口** | `creator.xiaohongshu.com/publish/publish?target=image` | `creator.douyin.com/creator-micro/content/upload?default-tab=3&enter_from=publish` | `channels.weixin.qq.com/platform/post/finderNewLifeCreate` | `mp.weixin.qq.com` 登录后直达 `createType=8` 贴图页 | `x.com/compose/post` | `t.bilibili.com/` |
-| **图片规格** | 1–18 张，单张 ≤ 32 MB，禁 `.gif` | 1–35 张，单张 ≤ 50 MB，禁 `.gif` | 1–18 张，单张 ≤ 20 MB | 1–20 张（通用 1–18 张），单张 ≤ 20 MB；支持 `wechat_mp.images` 单独覆写 | 1–4 张 | 1–9 张 |
+| **图片规格** | 1–18 张，单张 ≤ 32 MB，禁 `.gif` | 1–35 张，单张 ≤ 50 MB，禁 `.gif` | 1–18 张，单张 ≤ 20 MB | 1–20 张（通用 1–18 张），单张 ≤ 20 MB；支持 `wechat_mp.images` 单独覆写 | 1–20 张 | 1–9 张 |
 | **标题上限** | **加权 20**（向上取整） | **原始 20 字**（注意：比视频的 30 字更短） | **独立「图文标题」22 字** | **原始 20 字** | 无独立标题栏 | 选填标题 **20 字** |
 | **封面设置** | 首图即封面，无需另传 | 首图即封面，无需横竖双封面 | 首图即封面，无需封面卡片 | 默认首图为封面（`.select-cover__preview`） | 帖子附带原图 | 动态附带原图 |
 | **背景音乐 / 赞赏** | — | 可选「选择音乐」（建议搜纯音乐） | 上传后**自动随机配乐**，务必核查更换或选「不添加音乐」 | 无音乐；支持**赞赏**（新建默认「不开启」，`wechat_mp.reward` 默认自动开启）与**平台推荐**（默认已开启） | — | — |

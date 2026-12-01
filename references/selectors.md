@@ -166,5 +166,5 @@ const isPanelActive = id =>
 - **存草稿与复开**：点击 `#js_submit button`（「保存为草稿」，绝不点 `.mass_send`）并等待 URL 出现 `appmsgid=` 与「已保存」提示；复查时先查草稿箱列表 `action=list_card&type=77&token=<token>`，再凭 `appmsgid` 直达 `action=edit&type=77&appmsgid=<id>`（或悬停草稿卡片点「编辑」图标，切勿直接点击卡片标题进入只读预览页）。
 
 ### X 原生发帖与 B 站动态（按需）
-- **X（`x.com/compose/post`）**：图片通过 `input[data-testid="fileInput"] >> nth=0` 注入（≤ 4 张）；推文框 `[data-testid="tweetTextarea_0"]` 默认留空，绝不点击 `[data-testid="tweetButton"]` 或 `[data-testid="scheduleOption"]`。
+- **X（`x.com/compose/post`）**：图片通过 `input[data-testid="fileInput"] >> nth=0` 注入（≤ 20 张）；推文框 `[data-testid="tweetTextarea_0"]` 默认留空，绝不点击 `[data-testid="tweetButton"]` 或 `[data-testid="scheduleOption"]`。
 - **B 站动态（`t.bilibili.com`）**：先带 `{ credentials: "include" }` 调 `nav` 验登录态；挂 `waitForFileChooser()` 点击 `.bili-dyn-publishing__tools__item.pic` 传图；选填标题填 `input.bili-dyn-publishing__title__input`（≤ 20 字），正文填 `.bili-dyn-publishing .bili-rich-textarea__inner`，无草稿箱直接留页交接。

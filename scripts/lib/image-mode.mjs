@@ -1807,7 +1807,7 @@ export async function xImageInspectAndInject(page, job) {
   if (info.needLogin || !info.hasFileInput) {
     return makeHandoff("login", "X 未登录或未加载撰写弹窗，请先登录。", { info });
   }
-  const paths = getImagePaths(job).slice(0, 4); // X 单帖最多 4 图
+  const paths = getImagePaths(job).slice(0, 20); // X 单帖最多 20 图（2026-11 起已由 4 图提升至 20 图）
   await page.setInputFiles('input[data-testid="fileInput"] >> nth=0', paths);
   await page.waitForTimeout(2000);
   return { status: "injected", imageCount: paths.length };
