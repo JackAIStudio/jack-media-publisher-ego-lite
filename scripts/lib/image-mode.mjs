@@ -1718,17 +1718,38 @@ export async function wechatMpImageReopenAndVerify(page, job) {
       throw new Error(`当前公众号页缺少 token 或 appmsgid (${ids.url})，请确认 Pass 1 是否已成功保存草稿`);
     }
 
-    // 1. 先查草稿箱列表确认已落盘（不直接点标题以免误入只读预览页）
+    // 1. 先查草稿箱列表确认已落盘：优先调同源 JSON 接口按 appmsgid/title 精确核对，失败再兜底扫卡片页文本
     step = "check_draft_list";
-    const listUrl = `https://mp.weixin.qq.com/cgi-bin/appmsg?begin=0&count=10&type=77&action=list_card&token=${encodeURIComponent(ids.token)}&lang=zh_CN`;
-    await page.goto(listUrl, { timeout: 25000 });
-    await page.waitForLoadState("networkidle").catch(() => {});
-    await page.waitForTimeout(1200);
+    let listFound = await page
+      .evaluate(
+        async ({ token, appmsgid, title }) => {
+          try {
+            const u = `https://mp.weixin.qq.com/cgi-bin/appmsg?action=list_ex&begin=0&count=10&type=77&query=&token=${encodeURIComponent(token)}&lang=zh_CN&f=json`;
+            const res = await fetch(u, { credentials: "include" });
+            if (!res.ok) return false;
+            const data = await res.json();
+            const list = Array.isArray(data?.app_msg_list) ? data.app_msg_list : [];
+            return list.some(
+              (item) => String(item?.appmsgid || "") === String(appmsgid) || (item?.title || "").trim() === title
+            );
+          } catch {
+            return false;
+          }
+        },
+        { token: ids.token, appmsgid: ids.appmsgid, title: mp.title }
+      )
+      .catch(() => false);
 
-    const listFound = await page.evaluate(
-      (t) => (document.body?.innerText || "").includes(t),
-      mp.title
-    );
+    if (!listFound) {
+      const listUrl = `https://mp.weixin.qq.com/cgi-bin/appmsg?begin=0&count=10&type=77&action=list_card&token=${encodeURIComponent(ids.token)}&lang=zh_CN`;
+      await page.goto(listUrl, { timeout: 25000 });
+      await page.waitForLoadState("networkidle").catch(() => {});
+      await page.waitForTimeout(1200);
+      listFound = await page.evaluate(
+        (t) => (document.body?.innerText || "").includes(t),
+        mp.title
+      );
+    }
 
     // 2. 按 appmsgid 直接复开编辑页（保持原页签为最终交接页）
     step = "reopen_editor";
@@ -1761,7 +1782,7 @@ export async function wechatMpImageReopenAndVerify(page, job) {
         validCdnImages: imgUrls.filter((u) => u.includes("mmbiz.qpic.cn") || u.includes("http")).length,
         hasCover: coverBg.includes("mmbiz.qpic.cn") || coverBg.includes("http"),
         hasAiClaim: bodyText.includes("内容由AI生成"),
-        rewardOpen: bodyText.includes("账户：") && !bodyText.includes("赞赏 不开启"),
+        rewardOpen: /账户\s*[:：]/.test(bodyText) && !bodyText.includes("赞赏 不开启"),
         locationEmpty: bodyText.includes("添加当前位置信息"),
         platformRecommendOpen: !notRecChecked,
       };
