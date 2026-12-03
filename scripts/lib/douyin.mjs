@@ -520,6 +520,9 @@ export async function douyinReopenAndVerify(page, job) {
       await page.waitForTimeout(2500);
     }
     if ((await page.evaluate(() => (document.body?.innerText || "").includes("继续编辑")))) {
+      // 先关闭可能遮挡「继续编辑」按钮的顶部新功能提示气泡（如「通知中心搬到这里啦！……知道了」）
+      await page.click('text="知道了"', { label: "dismiss DY notice bubble", timeout: 1500 }).catch(() => {});
+      await page.waitForTimeout(300);
       await page.click('text="继续编辑"', { label: "reopen DY draft" });
       await page.waitForTimeout(3500);
     }

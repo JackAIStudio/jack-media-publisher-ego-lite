@@ -496,8 +496,10 @@ export async function xhsFillAndSave(page, job) {
       await page.setInputFiles(imgSel, [job.xhs.coverPath]);
       await page.waitForTimeout(2200);
 
-      // 横屏 4:3 时必须切到裁剪 -> 4:3（弹窗默认 3:4）
-      if (job.xhs.coverRatio === "4x3") {
+      // 无论 4:3 还是 3:4 都显式切到左侧「裁剪 -> 目标比例」：
+      // 竖屏视频默认选中 3:4，但横屏视频按特例传 3:4 竖封时弹窗默认选中 4:3，显式切换可双向避免误裁。
+      if (job.xhs.coverRatio === "4x3" || job.xhs.coverRatio === "3x4") {
+        const targetRatioText = job.xhs.coverRatio === "4x3" ? "4:3" : "3:4";
         const cropClicked = await page.evaluate(() => {
           const modal = document.querySelector(".main-cover-editor-modal, .d-modal");
           if (!modal) return "no_modal";
@@ -507,40 +509,46 @@ export async function xhsFillAndSave(page, job) {
           if (cropTab) cropTab.click();
           return cropTab ? "clicked_crop" : "no_crop_tab";
         });
-        await page.waitForTimeout(500);
-        const ratio43Clicked = await page.evaluate(() => {
+        await page.waitForTimeout(550);
+        const ratioClicked = await page.evaluate((ratioLabel) => {
           const modal = document.querySelector(".main-cover-editor-modal, .d-modal");
           if (!modal) return false;
-          const r43 = [...modal.querySelectorAll("div, span, button")].find(
-            (el) => (el.innerText || "").trim() === "4:3" && el.getBoundingClientRect().height > 0
+          const btn = [...modal.querySelectorAll("div, span, button")].find(
+            (el) => (el.innerText || "").trim() === ratioLabel && el.getBoundingClientRect().height > 0
           );
-          if (r43) {
-            r43.click();
+          if (btn) {
+            btn.click();
             return true;
           }
           return false;
-        });
-        await page.waitForTimeout(500);
-        if (!ratio43Clicked) {
-          throw new Error(`小红书横屏 4:3 封面未能切换到 4:3 裁剪框（cropTab=${cropClicked}）`);
+        }, targetRatioText);
+        await page.waitForTimeout(550);
+        if (!ratioClicked) {
+          throw new Error(`小红书封面未能切换到 ${targetRatioText} 裁剪框（cropTab=${cropClicked}）`);
         }
       }
 
-      const confirmed = await page.evaluate(() => {
-        const modal = document.querySelector(".main-cover-editor-modal, .d-modal");
-        if (!modal) return null;
-        const btns = [...modal.querySelectorAll('button, [role="button"]')].filter(
-          (b) => b.getBoundingClientRect().height > 0
-        );
-        const ok =
-          btns.find((b) => (b.innerText || "").trim() === "确定") ||
-          btns.find((b) => (b.innerText || "").trim() === "完成");
-        if (ok) {
-          ok.click();
-          return ok.innerText.trim();
-        }
-        return null;
-      });
+      let confirmed = null;
+      try {
+        await page.click('loc=role:button[name="完成"]', { label: "confirm XHS cover", timeout: 4000 });
+        confirmed = "完成";
+      } catch {
+        confirmed = await page.evaluate(() => {
+          const modal = document.querySelector(".main-cover-editor-modal, .d-modal");
+          if (!modal) return null;
+          const btns = [...modal.querySelectorAll('button, [role="button"]')].filter(
+            (b) => b.getBoundingClientRect().height > 0
+          );
+          const ok =
+            btns.find((b) => (b.innerText || "").trim() === "确定") ||
+            btns.find((b) => (b.innerText || "").trim() === "完成");
+          if (ok) {
+            ok.click();
+            return ok.innerText.trim();
+          }
+          return null;
+        });
+      }
       if (!confirmed) throw new Error("未找到小红书封面弹窗内的「完成/确定」按钮");
       await page.waitForTimeout(2200);
       coverResult = `uploaded_${job.xhs.coverRatio}_confirmed_${confirmed}`;

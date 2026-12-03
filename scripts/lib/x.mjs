@@ -199,6 +199,40 @@ export async function xFillAndSave(page, job) {
     await page.waitForTimeout(1000);
 
     step = "thumbnail";
+    // 先查一次 /1/library/get.json 状态：若后端因高码率 10-bit HEVC + PCM .mov 返回 MetadataUnavailable，
+    // 页面不会渲染「更改缩略图」按钮，直接给出明确诊断与兼容转码建议，避免无效卡死。
+    const preThumbStatus = await page.evaluate(async (mk) => {
+      try {
+        const csrf = (document.cookie.match(/(?:^|;\s*)ct0=([^;]+)/) || [])[1] || "";
+        const uid = (document.cookie.match(/(?:^|;\s*)twid=u%3D(\d+)/) || [])[1] || "";
+        const res = await fetch(`/1/library/get.json?user_id=${uid}&media_key=${mk}`, {
+          credentials: "include",
+          headers: {
+            "x-csrf-token": csrf,
+            "x-twitter-active-user": "yes",
+            "x-twitter-auth-type": "OAuth2Session",
+          },
+        });
+        if (!res.ok) return null;
+        const j = await res.json();
+        return {
+          statusCode: j?.result?.status?.code || null,
+          hasContent: !!j?.result?.content,
+        };
+      } catch {
+        return null;
+      }
+    }, mediaKey);
+
+    if (preThumbStatus?.statusCode === "MetadataUnavailable" && !preThumbStatus.hasContent) {
+      return makeFallback(
+        "metadata_unavailable",
+        `X 服务端对 ${fileName} (mediaKey=${mediaKey}) 返回 status.code=MetadataUnavailable（缩略图不可用且不开放「更改缩略图」按钮）。通常由 10-bit HEVC + PCM 音频 / >25 Mbps / tmcd 时间码 .mov 触发；国内四平台保持原片不变，建议征得作者同意后仅为 X 转码为 8-bit H.264(yuv420p) + AAC-LC + -dn -write_tmcd 0 + -movflags +faststart 标准 MP4 并写入 job.x.videoPath 重传。`,
+        await collectLightDiagnostics(page),
+        { mediaKey, editUrl, preThumbStatus }
+      );
+    }
+
     let thumbUploaded = false;
     const xCoverPath = job.x.coverPath || job.x.cover16x9 || null;
     if (xCoverPath) {

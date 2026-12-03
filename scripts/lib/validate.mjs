@@ -71,10 +71,12 @@ export function probeVideo(videoPath) {
     formatName: info.format?.format_name || "",
     durationSec: Number(Number(info.format?.duration || 0).toFixed(2)),
     sizeBytes: Number(info.format?.size || 0),
+    bitRateBps: Number(info.format?.bit_rate || 0),
     videoCodec: vStream.codec_name || "",
     videoProfile: vStream.profile || "",
     pixFmt: vStream.pix_fmt || "",
     audioCodec: aStream?.codec_name || "",
+    hasDataTrack: (info.streams || []).some((s) => s.codec_type === "data"),
     width: displayWidth,
     height: displayHeight,
     rotation,
@@ -694,6 +696,24 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
       errors.push(`X 指定视频文件不存在: ${job.x.videoPath}`);
     } else {
       xVideoPath = path.resolve(job.x.videoPath);
+    }
+  } else if (platforms.includes("x") && videoMeta) {
+    const is10BitHevc =
+      videoMeta.videoCodec === "hevc" &&
+      (/10/.test(videoMeta.pixFmt || "") || /Main 10/i.test(videoMeta.videoProfile || ""));
+    const isPcmAudio = /^pcm_/.test(videoMeta.audioCodec || "");
+    const isMov = path.extname(videoMeta.path).toLowerCase() === ".mov";
+    const bitRateMbps = videoMeta.bitRateBps ? Number((videoMeta.bitRateBps / 1_000_000).toFixed(1)) : 0;
+    const isHighBitrate = videoMeta.bitRateBps > 25_000_000;
+    if (isHighBitrate || (isMov && is10BitHevc && isPcmAudio)) {
+      const reasons = [];
+      if (isHighBitrate) reasons.push(`总码率 ${bitRateMbps} Mbps > 25 Mbps`);
+      if (is10BitHevc) reasons.push(`${videoMeta.videoCodec}(${videoMeta.pixFmt || videoMeta.videoProfile || "10bit"})`);
+      if (isPcmAudio) reasons.push(`未压缩音频 ${videoMeta.audioCodec}`);
+      if (videoMeta.hasDataTrack) reasons.push("含 tmcd 时间码数据轨");
+      warnings.push(
+        `X Media Studio 兼容性预警（${reasons.join(" + ")}）：此类达芬奇高码率 .mov 传至 X 容易在 100% 后返回 MetadataUnavailable（缩略图不可用且无法挂自定义缩略图）。国内四平台继续保留原片不动；如 X 实测报 MetadataUnavailable 或需提速上传，可征得作者同意后仅为 X 用 ffmpeg 转 8-bit H.264(yuv420p/bt709, -maxrate 20M) + AAC-LC(256k) + -dn -write_tmcd 0 + -movflags +faststart 标准 MP4，再写入 job.x.videoPath。`
+      );
     }
   }
 
