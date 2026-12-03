@@ -644,13 +644,21 @@ export async function xhsFillAndSave(page, job) {
     }
 
     step = "save_draft";
+    // 小红书视频页与图文页均已将底部「暂存离开」放入 <xhs-publish-btn> closed shadow DOM：
+    // 优先走语义定位器 loc=role:button[name="暂存离开"]；兜底走 text 与支持嵌套方括号的 full_page snapshot 正则。
     try {
-      await page.click('text="暂存离开"', { label: "save XHS draft", timeout: 5000 });
+      await page.click('loc=role:button[name="暂存离开"]', { label: "save XHS draft", timeout: 5000 });
     } catch {
-      const snap = await page.snapshot({ scope: "full_page" });
-      const m = snap.match(/\[ref=(\d+)[^\]]*\]\n\s+text "暂存离开"/);
-      if (!m) throw new Error("未找到小红书「暂存离开」按钮");
-      await page.click(`@${m[1]}`, { label: "save XHS draft by ref" });
+      try {
+        await page.click('text="暂存离开"', { label: "save XHS draft by text", timeout: 3000 });
+      } catch {
+        const snap = await page.snapshot({ scope: "full_page" });
+        const m =
+          snap.match(/\[ref=(\d+)[^\n]*\]\s*\n\s*text "暂存离开"/) ||
+          snap.match(/button "暂存离开" \[ref=(\d+)/);
+        if (!m) throw new Error("未找到小红书「暂存离开」按钮");
+        await page.click(`@${m[1]}`, { label: "save XHS draft by ref" });
+      }
     }
     await page.waitForTimeout(3000);
 

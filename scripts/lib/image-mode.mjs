@@ -6,6 +6,7 @@ import {
   muteAndPausePage,
 } from "./utils.mjs";
 import { WECHAT_NO_LOCATION } from "./validate.mjs";
+import { readDouyinSavePermission, setDouyinSavePermission } from "./douyin.mjs";
 
 export const XHS_IMAGE_URL = "https://creator.xiaohongshu.com/publish/publish?target=image";
 export const DOUYIN_IMAGE_URL =
@@ -356,14 +357,20 @@ export async function xhsImageFillAndSave(page, job) {
       unlinkedActivities = await unlinkXhsActivities(page);
     }
 
-    // 7. 暂存离开（图文页 <xhs-publish-btn> 为 closed shadow DOM，优先 full_page snapshot 取 ref）
+    // 7. 暂存离开（图文页 <xhs-publish-btn> 为 closed shadow DOM，优先语义角色定位器，兜底支持嵌套方括号的 full_page snapshot 正则）
     step = "save_draft";
-    const snap = await page.snapshot({ scope: "full_page" });
-    const m = snap.match(/\[ref=(\d+)[^\]]*\]\n\s+text "暂存离开"/) || snap.match(/button "暂存离开" \[ref=(\d+)/);
-    if (m) {
-      await page.click(`@${m[1]}`, { label: "save XHS image draft by ref" });
-    } else {
-      await page.click('text="暂存离开"', { label: "save XHS image draft fallback", timeout: 5000 });
+    try {
+      await page.click('loc=role:button[name="暂存离开"]', { label: "save XHS image draft", timeout: 5000 });
+    } catch {
+      const snap = await page.snapshot({ scope: "full_page" });
+      const m =
+        snap.match(/\[ref=(\d+)[^\n]*\]\s*\n\s*text "暂存离开"/) ||
+        snap.match(/button "暂存离开" \[ref=(\d+)/);
+      if (m) {
+        await page.click(`@${m[1]}`, { label: "save XHS image draft by ref" });
+      } else {
+        await page.click('text="暂存离开"', { label: "save XHS image draft fallback", timeout: 5000 });
+      }
     }
     await page.waitForTimeout(3000);
 
@@ -845,6 +852,10 @@ export async function douyinImageFillAndSave(page, job) {
       locationLog = { skipped: false, target: targetLoc, selected: picked.best.name };
     }
 
+    // 5.5 保存权限（默认 allowDownload=true -> 「允许」，可显式设 false 切「不允许」）
+    step = "save_permission";
+    const savePermissionLog = await setDouyinSavePermission(page, job.douyin.allowDownload !== false);
+
     // 6. 暂存离开
     step = "save_draft";
     await page.evaluate(() => {
@@ -865,11 +876,12 @@ export async function douyinImageFillAndSave(page, job) {
       return makeFallback("save_draft", "抖音图文点击暂存离开后未检测到「继续编辑」入口", await collectLightDiagnostics(page), {
         topicLogs,
         musicLog,
+        savePermissionLog,
         afterSave,
       });
     }
 
-    return { status: "ok", topicLogs, musicLog, locationLog, afterSave };
+    return { status: "ok", topicLogs, musicLog, locationLog, savePermissionLog, afterSave };
   } catch (err) {
     return makeFallback(step, err, await collectLightDiagnostics(page));
   }
@@ -891,6 +903,7 @@ export async function douyinImageReopenAndVerify(page, job) {
     await muteAndPausePage(page);
 
     step = "verify";
+    const savePermState = await readDouyinSavePermission(page);
     const verified = await page.evaluate(() => {
       const title = document.querySelector('input.semi-input[placeholder*="作品标题"]')?.value || "";
       const ed = document.querySelector("div.zone-container.editor-kit-container");
@@ -916,8 +929,15 @@ export async function douyinImageReopenAndVerify(page, job) {
       };
     });
 
+    verified.savePermission = savePermState.selected;
+    verified.savePermissionFound = savePermState.found;
+
     const issues = [];
     const expectedDecl = job.aiGenerated ? "内容由AI生成" : "无需添加自主声明";
+    const expectedSavePerm = job.douyin.allowDownload !== false ? "允许" : "不允许";
+    if (verified.savePermissionFound && verified.savePermission !== expectedSavePerm) {
+      issues.push(`抖音图文保存权限不符: 期望「${expectedSavePerm}」，实际「${verified.savePermission || "空"}」`);
+    }
     if (verified.title !== job.douyin.title) issues.push(`抖音图文标题不一致: 期望「${job.douyin.title}」，实际「${verified.title}」`);
     if (verified.hasStarBug) issues.push("抖音图文正文检出异常星号 *（请改用逐行输入重写）");
     if (verified.mentions.length < job.douyin.topics.length) {

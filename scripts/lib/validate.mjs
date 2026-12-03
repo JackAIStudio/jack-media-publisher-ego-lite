@@ -564,6 +564,7 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
         location: douyinLoc.location,
         locationQuery: douyinLoc.locationQuery,
         music: douyinMusic,
+        allowDownload: job.douyin?.allowDownload !== false,
         allowContinueExisting: Boolean(job.douyin?.allowContinueExisting),
       },
       wechat: {
@@ -870,6 +871,7 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
       location: douyinLoc.location,
       locationQuery: douyinLoc.locationQuery,
       videoPath: douyinVideoPath,
+      allowDownload: job.douyin?.allowDownload !== false,
       allowContinueExisting: Boolean(job.douyin?.allowContinueExisting),
       cover3x4: covers["3x4"]?.path || null,
       cover4x3: covers["4x3"]?.path || null,

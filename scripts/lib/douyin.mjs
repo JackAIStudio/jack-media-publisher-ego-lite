@@ -11,6 +11,105 @@ import {
 export const DOUYIN_URL = "https://creator.douyin.com/creator-micro/content/upload";
 
 /**
+ * 读取抖音编辑页「发布设置 -> 保存权限」当前选中状态（视频页与图文页通用）。
+ * 2026-12-04 实测：行内使用 <label data-checked="true|false"><input type="checkbox" value="1|0"><span>允许|不允许</span></label>。
+ */
+export async function readDouyinSavePermission(page) {
+  return page.evaluate(() => {
+    const titleEl = [...document.querySelectorAll("div, span, label, p")].find(
+      (el) => el.children.length === 0 && (el.innerText || "").trim() === "保存权限" && el.getBoundingClientRect().height > 0
+    );
+    if (!titleEl) return { found: false, selected: "", labels: [] };
+    let row = titleEl.parentElement;
+    for (let i = 0; i < 6 && row; i++) {
+      const t = row.innerText || "";
+      const r = row.getBoundingClientRect();
+      if (t.includes("允许") && t.includes("不允许") && r.height < 260) break;
+      row = row.parentElement;
+    }
+    if (!row) return { found: false, selected: "", labels: [] };
+    const labels = [...row.querySelectorAll("label")]
+      .map((lb) => {
+        const inp = lb.querySelector("input");
+        const r = lb.getBoundingClientRect();
+        const text = (lb.innerText || "").trim();
+        const checked = lb.getAttribute("data-checked") === "true" || !!inp?.checked;
+        return {
+          text,
+          value: inp?.value ?? null,
+          checked,
+          width: r.width,
+          height: r.height,
+          x: Math.round(r.left + r.width / 2),
+          y: Math.round(r.top + r.height / 2),
+        };
+      })
+      .filter((x) => (x.text === "允许" || x.text === "不允许") && x.width > 0 && x.height > 0);
+    return {
+      found: labels.length > 0,
+      selected: labels.find((l) => l.checked)?.text || "",
+      labels,
+    };
+  });
+}
+
+/**
+ * 设置抖音「保存权限」（allowDownload=true -> 允许，false -> 不允许）并回读确认。
+ */
+export async function setDouyinSavePermission(page, allowDownload = true) {
+  const target = allowDownload ? "允许" : "不允许";
+  await page.evaluate(() => {
+    const el = [...document.querySelectorAll("div, span, label, p")].find(
+      (n) => n.children.length === 0 && (n.innerText || "").trim() === "保存权限"
+    );
+    el?.scrollIntoView({ block: "center", behavior: "instant" });
+  });
+  await page.waitForTimeout(250);
+  const before = await readDouyinSavePermission(page);
+  if (!before.found) {
+    return { found: false, target, before: "", after: "", changed: false };
+  }
+  if (before.selected === target) {
+    return { found: true, target, before: before.selected, after: before.selected, changed: false };
+  }
+  const opt = before.labels.find((l) => l.text === target);
+  if (!opt) {
+    throw new Error(`抖音「保存权限」行内未找到「${target}」选项`);
+  }
+  await page.mouse.click(opt.x, opt.y, { label: `set DY save permission ${target}` });
+  await page.waitForTimeout(450);
+  const after = await readDouyinSavePermission(page);
+  if (after.selected !== target) {
+    throw new Error(`抖音「保存权限」切换为「${target}」后回读仍为「${after.selected || "空"}」`);
+  }
+  return { found: true, target, before: before.selected, after: after.selected, changed: true };
+}
+
+/**
+ * 抖音设完双封面后，右侧预览区会自动停留在「预览封面/标题」Tab 并卸载 <video> 标签。
+ * 切回「预览视频」Tab 以便正向读取真实云端 <video> 时长与流地址。
+ */
+async function ensureDouyinVideoPreviewTab(page) {
+  const tabRect = await page.evaluate(() => {
+    const el = [...document.querySelectorAll("div, span, button")].find((n) => {
+      if (n.children.length > 1) return false;
+      const t = (n.innerText || "").trim();
+      if (t !== "预览视频") return false;
+      const r = n.getBoundingClientRect();
+      return r.width > 20 && r.height > 12 && r.height < 60;
+    });
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+  });
+  if (!tabRect) return false;
+  await page.mouse.click(tabRect.x, tabRect.y, { label: "switch DY to video preview tab" });
+  await page.waitForTimeout(1200);
+  await muteAndPausePage(page);
+  return true;
+}
+
+/**
  * 阶段 1a：核验登录与「继续编辑」冲突防护，确认安全后注入视频。
  */
 export async function douyinInspectAndInject(page, job) {
@@ -394,12 +493,19 @@ export async function douyinFillAndSave(page, job) {
       locationLog = { skipped: false, target: targetLoc, query: queryLoc, selected: picked.best.name, candidates: picked.candidates };
     }
 
+    // 4.6 保存权限（允许 / 不允许用户保存视频，默认 allowDownload=true -> 「允许」）
+    step = "save_permission";
+    const savePermissionLog = await setDouyinSavePermission(page, job.douyin.allowDownload !== false);
+
     // 5. 硬等待视频真正上传完成（绝不在未传完时硬点「暂存离开」导致静默丢视频）
     step = "wait_upload";
+    // 设完双封面后，右侧预览区常自动切到「预览封面/标题」Tab 并卸载 <video>，先切回「预览视频」避免误判未上传完
+    await ensureDouyinVideoPreviewTab(page);
     const uploadTimeoutMs = calcUploadTimeoutMs(job.video?.sizeBytes, 120000, 360000);
     const waitStart = Date.now();
     let uploadReady = false;
     let lastUploadState = null;
+    let previewTabRetries = 0;
 
     while (Date.now() - waitStart < uploadTimeoutMs) {
       await muteAndPausePage(page);
@@ -429,6 +535,18 @@ export async function douyinFillAndSave(page, job) {
           (!hasReupload && !hasCloudVideo && validVids.length === 0);
         return { vids, validVids, hasCloudVideo, hasReupload, hasEmptyPrompt, isUploading };
       });
+
+      if (
+        !lastUploadState.hasEmptyPrompt &&
+        !lastUploadState.isUploading &&
+        lastUploadState.hasReupload &&
+        lastUploadState.validVids.length === 0 &&
+        previewTabRetries < 3
+      ) {
+        previewTabRetries += 1;
+        const switched = await ensureDouyinVideoPreviewTab(page);
+        if (switched) continue;
+      }
 
       if (
         !lastUploadState.hasEmptyPrompt &&
@@ -463,7 +581,7 @@ export async function douyinFillAndSave(page, job) {
         "wait_upload",
         `抖音等待视频上传完成超时（已等 ${Math.round((Date.now() - waitStart) / 1000)}s），为防静默丢视频已中止点击「暂存离开」`,
         await collectLightDiagnostics(page),
-        { topicLogs, coverLog, locationLog, lastUploadState }
+        { topicLogs, coverLog, locationLog, savePermissionLog, lastUploadState }
       );
     }
 
@@ -486,6 +604,7 @@ export async function douyinFillAndSave(page, job) {
       return makeFallback("save_draft", "抖音点击暂存离开后未检测到「继续编辑」入口", await collectLightDiagnostics(page), {
         topicLogs,
         coverLog,
+        savePermissionLog,
         afterSave,
       });
     }
@@ -495,6 +614,7 @@ export async function douyinFillAndSave(page, job) {
       topicLogs,
       coverLog,
       locationLog,
+      savePermissionLog,
       uploadEvidence: {
         hasReupload: lastUploadState?.hasReupload || false,
         validVids: lastUploadState?.validVids?.slice(0, 2) || [],
@@ -529,6 +649,12 @@ export async function douyinReopenAndVerify(page, job) {
     await muteAndPausePage(page);
 
     step = "verify";
+    // 若复开页停在「预览封面/标题」Tab 导致无 <video>，先尝试切回「预览视频」
+    const hasVidInitially = await page.evaluate(() => document.querySelectorAll("video").length > 0);
+    if (!hasVidInitially) {
+      await ensureDouyinVideoPreviewTab(page);
+    }
+    const savePermState = await readDouyinSavePermission(page);
     const verified = await page.evaluate(() => {
       const title = document.querySelector('input.semi-input[placeholder*="作品标题"]')?.value || "";
       const ed = document.querySelector("div.zone-container.editor-kit-container");
@@ -632,8 +758,15 @@ export async function douyinReopenAndVerify(page, job) {
       };
     });
 
+    verified.savePermission = savePermState.selected;
+    verified.savePermissionFound = savePermState.found;
+
     const issues = [];
     const expectedDecl = job.aiGenerated ? "内容由AI生成" : "无需添加自主声明";
+    const expectedSavePerm = job.douyin.allowDownload !== false ? "允许" : "不允许";
+    if (verified.savePermissionFound && verified.savePermission !== expectedSavePerm) {
+      issues.push(`抖音保存权限不符: 期望「${expectedSavePerm}」，实际「${verified.savePermission || "空"}」`);
+    }
     if (verified.hasEmptyUploadPrompt) {
       issues.push("复开后视频丢失：页面仍显示「点击上传 / 将视频文件拖入此区域」");
     }
