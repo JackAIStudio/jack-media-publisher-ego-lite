@@ -657,8 +657,13 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
     }
   }
 
-  // 推导小红书默认封面比例（竖屏 3:4 / 横屏 4:3）
+  // 推导小红书默认封面比例（竖屏 3:4 / 横屏默认 4:3，但横屏支持显式设为 3x4 竖封测试双列瀑布流）
   const orientation = videoMeta?.orientation || "portrait";
+  if (platforms.includes("xhs") && orientation === "landscape" && !job.xhs?.coverRatio) {
+    warnings.push(
+      "横屏视频未显式声明 job.xhs.coverRatio（当前默认 4x3）；开工前请主动询问作者本次小红书封面用 4:3 横封还是测试 3:4 竖封（若测竖封请显式写入 job.xhs.coverRatio=\"3x4\"）。"
+    );
+  }
   let xhsCoverRatio = job.xhs?.coverRatio || (orientation === "landscape" ? "4x3" : "3x4");
   if (!covers[xhsCoverRatio]) {
     const avail = Object.keys(covers);
