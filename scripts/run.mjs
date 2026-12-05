@@ -1,21 +1,22 @@
 #!/usr/bin/env node
 /**
- * Jack 五平台发布快速通道 CLI（Fast Path Runner）
+ * Jack 五平台发布快速通道 CLI（Ready-First Pipeline Runner）
  *
  * 用法：
- *   node scripts/run.mjs --job /abs/path/job.json --stage pass1 [--platforms xhs,douyin,bilibili,wechat,wechat_mp,x]
- *   node scripts/run.mjs --job /abs/path/job.json --stage pass2 [--platforms wechat,wechat_mp,x]
+ *   node scripts/run.mjs --job /abs/path/job.json --stage pipeline [--platforms xhs,douyin,bilibili,wechat,wechat_mp,x]
+ *   node scripts/run.mjs --job /abs/path/job.json --stage pass1    [--platforms ...]
+ *   node scripts/run.mjs --job /abs/path/job.json --stage pass2    [--platforms ...]
  *   node scripts/run.mjs --job /abs/path/job.json --stage finish
  *   node scripts/run.mjs --job /abs/path/job.json --dry-run
  *   node scripts/run.mjs --stage offline
  *
  * 设计理念：
- * - 脚本是「快速通道」，不是刚性黑盒；五平台彼此 try/catch 隔离。
- * - 若某平台因前端改版、未知弹窗或验收红灯返回 needs_agent_fallback，
- *   保留现场标签页，由 Agent 自主接管修补该平台，其余绿灯平台不受影响。
- * - 任何情况下绝不点击最终发布或定时发布按钮。
+ * - 推荐 --stage pipeline（别名 auto）：并行起传后事件驱动抢跑——谁先传完谁先拿前台填稿存草稿，
+ *   存完冷却几秒趁其余平台仍在上传/转码直接复开总检并恢复音频，全程实时流式输出进度日志；
+ * - 保留 --stage pass1（同样按上传就绪抢跑存稿）与 --stage pass2（独立复开总检/单平台修补复核）；
+ * - 任何情况下绝不点击最终发布或定时发布按钮；finish 仍严格独立一步调用留页交接。
  */
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -25,7 +26,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(__dirname, "..");
 
 function parseArgs(argv) {
-  const args = { stage: "pass1", dryRun: false, platforms: null, jobPath: null };
+  const args = { stage: "pipeline", dryRun: false, platforms: null, jobPath: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--job" && argv[i + 1]) args.jobPath = path.resolve(argv[++i]);
@@ -37,7 +38,7 @@ function parseArgs(argv) {
       console.log(
         [
           "Usage:",
-          "  node scripts/run.mjs --job <job.json> --stage <pass1|pass2|finish> [--platforms xhs,douyin,bilibili,wechat,wechat_mp,x]",
+          "  node scripts/run.mjs --job <job.json> --stage <pipeline|auto|pass1|pass2|finish> [--platforms xhs,douyin,bilibili,wechat,wechat_mp,x]",
           "  node scripts/run.mjs --job <job.json> --dry-run",
           "  node scripts/run.mjs --stage offline",
         ].join("\n")
@@ -45,19 +46,46 @@ function parseArgs(argv) {
       process.exit(0);
     }
   }
+  if (args.stage === "auto") args.stage = "pipeline";
   return args;
 }
 
+/**
+ * 异步流式执行 ego-browser nodejs：实时透传 stderr 进度日志（告别黑箱干等），同时收集完整输出解析最终 JSON。
+ */
 function runEgoScript(scriptSource) {
-  const res = spawnSync("ego-browser", ["nodejs"], {
-    input: scriptSource,
-    encoding: "utf-8",
-    maxBuffer: 16 * 1024 * 1024,
+  return new Promise((resolve, reject) => {
+    const child = spawn("ego-browser", ["nodejs"], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    const MAX_CAPTURE = 16 * 1024 * 1024;
+
+    child.stdout.setEncoding("utf-8");
+    child.stderr.setEncoding("utf-8");
+
+    child.stdout.on("data", (chunk) => {
+      if (stdout.length < MAX_CAPTURE) stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      if (stderr.length < MAX_CAPTURE) stderr += chunk;
+      // 实时透传非结果载荷的进度日志，避免把最终 JSON 标记行重复打到终端
+      const filtered = chunk
+        .split(/(?<=\n)/)
+        .filter((line) => !line.includes("__JACK_PUBLISHER_START__"))
+        .join("");
+      if (filtered) process.stderr.write(filtered);
+    });
+    child.on("error", (err) => {
+      reject(new Error(`启动 ego-browser 失败: ${err.message}`));
+    });
+    child.on("close", (code, signal) => {
+      resolve({ status: code ?? (signal ? 1 : 0), stdout, stderr });
+    });
+
+    child.stdin.end(scriptSource, "utf-8");
   });
-  if (res.error) {
-    throw new Error(`启动 ego-browser 失败: ${res.error.message}`);
-  }
-  return res;
 }
 
 function extractResultJson(res) {
@@ -79,9 +107,9 @@ function extractResultJson(res) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const validStages = ["pass1", "pass2", "finish", "offline"];
+  const validStages = ["pipeline", "pass1", "pass2", "finish", "offline"];
   if (!validStages.includes(args.stage)) {
-    console.error(`不支持的 --stage "${args.stage}"，可选: ${validStages.join(", ")}`);
+    console.error(`不支持的 --stage "${args.stage}"，可选: ${validStages.join(", ")} (或 auto)`);
     process.exit(2);
   }
 
@@ -97,7 +125,7 @@ const result = await mod.runStage(
 );
 console.log("__JACK_PUBLISHER_START__" + JSON.stringify(result) + "__JACK_PUBLISHER_END__");
 `;
-    const res = runEgoScript(egoCode);
+    const res = await runEgoScript(egoCode);
     const parsed = extractResultJson(res);
     if (parsed) {
       console.log(JSON.stringify(parsed, null, 2));
@@ -157,7 +185,7 @@ const result = await mod.runStage(
 console.log("__JACK_PUBLISHER_START__" + JSON.stringify(result) + "__JACK_PUBLISHER_END__");
 `;
 
-  const res = runEgoScript(egoCode);
+  const res = await runEgoScript(egoCode);
   const parsed = extractResultJson(res);
 
   // 自动回写 spaceId 与 pageLabels 到 job.json，方便 pass2 / finish 与 Agent 接管

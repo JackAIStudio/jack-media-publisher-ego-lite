@@ -1,6 +1,14 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { muteAndPausePage, restorePausedUnmuted, spawnUnmutedPage } from "./utils.mjs";
+import {
+  bringToFront,
+  calcUploadTimeoutMs,
+  muteAndPausePage,
+  restorePausedUnmuted,
+  spawnUnmutedPage,
+} from "./utils.mjs";
+import { probePlatformUploadReady } from "./probes.mjs";
+import { runReadyFirstPipeline } from "./scheduler.mjs";
 import { XHS_URL, xhsInspectAndInject, xhsFillAndSave, xhsReopenAndVerify } from "./xhs.mjs";
 import { DOUYIN_URL, douyinInspectAndInject, douyinFillAndSave, douyinReopenAndVerify } from "./douyin.mjs";
 import { BILI_URL, bilibiliInspectAndInject, bilibiliFillAndSave, bilibiliReopenAndVerify } from "./bilibili.mjs";
@@ -54,7 +62,7 @@ async function resolveSpace(ctx, job, mustExist = false) {
     }
   }
   if (mustExist) {
-    throw new Error(`未找到可继续的 TaskSpace (spaceId=${job.spaceId})，请先执行 pass1 或检查 listTaskSpaces()。`);
+    throw new Error(`未找到可继续的 TaskSpace (spaceId=${job.spaceId})，请先执行 pipeline / pass1 或检查 listTaskSpaces()。`);
   }
   const sameName = spaces.find((s) => s.name === job.taskName);
   if (sameName) {
@@ -145,18 +153,53 @@ async function runOfflineDrill(ctx, skillRoot) {
   }
 }
 
+function getFillHandlers(isImageMode) {
+  return isImageMode
+    ? {
+        xhs: xhsImageFillAndSave,
+        douyin: douyinImageFillAndSave,
+        wechat: wechatImageFillAndSave,
+        wechat_mp: wechatMpImageFillAndSave,
+        x: xImageFillAndVerify,
+        bilibili: bilibiliDynamicFillAndVerify,
+      }
+    : {
+        xhs: xhsFillAndSave,
+        douyin: douyinFillAndSave,
+        bilibili: bilibiliFillAndSave,
+        wechat: wechatFillAndSave,
+        x: xFillAndSave,
+      };
+}
+
+async function runPlatformVerify(task, key, page, job, isImageMode) {
+  if (isImageMode) {
+    if (key === "xhs") return xhsImageReopenAndVerify(page, job);
+    if (key === "douyin") return douyinImageReopenAndVerify(page, job);
+    if (key === "wechat") return wechatImageVerifyAndLabel(task, page, job);
+    if (key === "wechat_mp") return wechatMpImageReopenAndVerify(page, job);
+    if (key === "x") return xImageFillAndVerify(page, job);
+    if (key === "bilibili") return { status: "ok", note: "B 站动态无草稿箱，已在填稿阶段保留原发布页交接。" };
+  } else {
+    if (key === "xhs") return xhsReopenAndVerify(page, job);
+    if (key === "douyin") return douyinReopenAndVerify(page, job);
+    if (key === "bilibili") return bilibiliReopenAndVerify(page, job);
+    if (key === "wechat") return wechatVerifyAndLabel(task, page, job);
+    if (key === "x") return xVerifyAndCompose(page, job);
+  }
+  return { status: "needs_agent_fallback", failedStep: "verify_dispatch", reason: `未知平台: ${key}` };
+}
+
 /**
- * Pass 1：开空间 + 并行打开并验登录 + 并行投递视频 + 静音 + 依次填稿存草稿（五平台独立隔离）。
+ * 公共前置阶段：开/接管空间 -> 分配未静音标签页 -> 并行导航 -> 验登录并注入素材 -> 静音。
  */
-async function runPass1(ctx, job) {
+async function prepareAndInject(ctx, job) {
   const task = await resolveSpace(ctx, job, false);
   const existingPages = await task.pages();
   const pageMap = {};
   const pageLabels = { ...(job.pageLabels || {}) };
 
-  // 为每个目标平台分配或复用标签页：
-  // 优先用未占用的 p1（或临时页）作跳板，通过 <a target="_blank"> 生出不带 Ego 内核硬静音的标签页，
-  // 全部生完后关闭跳板页；干活期间靠 DOM muteAndPausePage() 保持安静，交接前恢复后用户直接有声播放。
+  // 通过跳板页 <a target="_blank"> 弹出原生未静音标签页；干活期间靠 DOM 静音，交接前恢复可听状态。
   const assignedLabels = new Set(Object.values(pageLabels).filter(Boolean));
   let launcherPage = null;
   let shouldCloseLauncher = false;
@@ -191,14 +234,14 @@ async function runPass1(ctx, job) {
   const isImageMode = job.mode === "image";
   const urlMap = isImageMode ? IMAGE_PLATFORM_URLS : PLATFORM_URLS;
 
-  // 并行导航到各平台入口
+  console.error(`[publisher] spaceId=${task.spaceId} 已打开 ${job.platforms.length} 个标签页，开始并行导航并注入素材...`);
+
   await Promise.all(
     job.platforms.map((key) =>
       pageMap[key].goto(urlMap[key], { timeout: 30000 }).catch((e) => ({ navErr: e.message }))
     )
   );
 
-  // 并行核验登录与注入素材（视频或图文）
   const injectHandlers = isImageMode
     ? {
         xhs: xhsImageInspectAndInject,
@@ -215,9 +258,9 @@ async function runPass1(ctx, job) {
         wechat: wechatInspectAndInject,
         x: xInspectAndInject,
       };
+
   const injectResults = {};
   if (isImageMode) {
-    // 图文模式下微信视频号依赖 waitForFileChooser 点击，按序注入更稳妥（单张/多图仅数秒）
     for (const key of job.platforms) {
       try {
         injectResults[key] = await injectHandlers[key](pageMap[key], job);
@@ -239,36 +282,123 @@ async function runPass1(ctx, job) {
 
   await Promise.all(job.platforms.map((key) => muteAndPausePage(pageMap[key])));
 
-  // 按黄金顺序执行填稿存草稿
-  const fillOrder = ["xhs", "douyin", "bilibili", "wechat", "wechat_mp", "x"].filter((k) => job.platforms.includes(k));
-  const fillHandlers = isImageMode
-    ? {
-        xhs: xhsImageFillAndSave,
-        douyin: douyinImageFillAndSave,
-        wechat: wechatImageFillAndSave,
-        wechat_mp: wechatMpImageFillAndSave,
-        x: xImageFillAndVerify,
-        bilibili: bilibiliDynamicFillAndVerify,
-      }
-    : {
-        xhs: xhsFillAndSave,
-        douyin: douyinFillAndSave,
-        bilibili: bilibiliFillAndSave,
-        wechat: wechatFillAndSave,
-        x: xFillAndSave,
-      };
+  const injectedList = job.platforms.filter((k) => injectResults[k]?.status === "injected");
+  console.error(`[publisher] 注入完成：已起传 [${injectedList.join(", ") || "无"}]，进入异步抢跑调度。`);
+
+  return { task, pageMap, pageLabels, isImageMode, injectResults };
+}
+
+function logPipelineEvent(ev) {
+  const sec = (ev.atMs / 1000).toFixed(1);
+  const tail = ev.triggerReason
+    ? ` (${ev.triggerReason})`
+    : ev.reason
+      ? ` (${ev.reason})`
+      : ev.failedStep
+        ? ` (${ev.status || "failed"}:${ev.failedStep})`
+        : ev.next
+          ? ` -> ${ev.next}`
+          : "";
+  console.error(`[publisher +${sec}s] ${ev.platform}: ${ev.event}${tail}`);
+}
+
+/**
+ * 端到端异步抢跑流水线（--stage pipeline / auto，推荐默认通道）：
+ * 5 平台并行起传 -> 谁先传完谁立刻拿前台填稿存草稿 -> 存完冷却几秒趁其余平台仍在上传直接复开总检 + 微信设标注 + 音频恢复。
+ * 严守硬边界：不调用 finish()（仍须单独一步 --stage finish 留页交接），绝不点击任何发布/定时发布按钮。
+ */
+async function runPipeline(ctx, job) {
+  const { task, pageMap, pageLabels, isImageMode, injectResults } = await prepareAndInject(ctx, job);
+  const fillHandlers = getFillHandlers(isImageMode);
+  const probeFallbackAfterMs = Math.round(calcUploadTimeoutMs(job.video?.sizeBytes, 120000, 360000) * 0.85);
+
+  const runRes = await runReadyFirstPipeline({
+    platforms: job.platforms,
+    injectResults,
+    verifyEnabled: true,
+    needsVerify: (key) => !(isImageMode && (key === "bilibili" || key === "x")),
+    probeUploadReady: (key) => probePlatformUploadReady(key, pageMap[key], job),
+    fillAndSave: (key) => fillHandlers[key](pageMap[key], job),
+    verify: (key) => runPlatformVerify(task, key, pageMap[key], job, isImageMode),
+    afterVerify: (key) => restorePausedUnmuted(pageMap[key]),
+    wakeUpPage: async (key) => {
+      await bringToFront(pageMap[key]);
+      await pageMap[key].waitForTimeout(1000);
+      await muteAndPausePage(pageMap[key]);
+    },
+    pollIntervalMs: isImageMode ? 800 : 2000,
+    verifyCooldownMs: isImageMode ? 2500 : 4000,
+    probeFallbackAfterMs,
+    onEvent: logPipelineEvent,
+  });
 
   const results = {};
-  for (const key of fillOrder) {
-    const inj = injectResults[key];
-    if (inj?.status !== "injected") {
-      results[key] = { inject: inj, status: inj?.status || "needs_agent_fallback" };
-      continue;
+  const failedPlatforms = [];
+  for (const key of job.platforms) {
+    const f = runRes.fillResults[key];
+    const v = runRes.verifyResults[key];
+    if (f?.status !== "ok") {
+      results[key] = { phase: "fill", ...f };
+      failedPlatforms.push(key);
+    } else if (v && v.status !== "ok") {
+      results[key] = { phase: "verify", fill: f, ...v };
+      failedPlatforms.push(key);
+    } else {
+      results[key] = {
+        status: "ok",
+        fill: f,
+        verify: v || { status: "ok" },
+      };
     }
-    const r = await fillHandlers[key](pageMap[key], job);
-    results[key] = { inject: inj, ...r };
   }
 
+  const tabs = (await task.tabs()).map((t) => ({ label: t.label, title: t.title, url: t.url }));
+  const allOk = failedPlatforms.length === 0;
+  return {
+    stage: "pipeline",
+    spaceId: task.spaceId,
+    taskName: job.taskName,
+    pageLabels,
+    allOk,
+    failedPlatforms,
+    elapsedSec: Number((runRes.elapsedMs / 1000).toFixed(1)),
+    nextAction: allOk
+      ? "全部平台已完成异步抢跑填稿、草稿复开总检与音频恢复！请写入 local/progress-*.json 后单独执行 --stage finish 留页交接。"
+      : `部分平台未通过（${failedPlatforms.join(", ")}），其余绿灯平台已完成复开总检；请仅针对失败平台现场接管修补后运行 --stage pass2 --platforms ${failedPlatforms.join(",")}，全绿灯再执行 --stage finish。`,
+    results,
+    fillResults: runRes.fillResults,
+    verifyResults: runRes.verifyResults,
+    audioRestored: runRes.audioRestored,
+    timeline: runRes.timeline,
+    tabs,
+  };
+}
+
+/**
+ * Pass 1（向后兼容入口）：同样采用按上传就绪抢跑顺序填稿存草稿，但不自动执行复开总检。
+ */
+async function runPass1(ctx, job) {
+  const { task, pageMap, pageLabels, isImageMode, injectResults } = await prepareAndInject(ctx, job);
+  const fillHandlers = getFillHandlers(isImageMode);
+  const probeFallbackAfterMs = Math.round(calcUploadTimeoutMs(job.video?.sizeBytes, 120000, 360000) * 0.85);
+
+  const runRes = await runReadyFirstPipeline({
+    platforms: job.platforms,
+    injectResults,
+    verifyEnabled: false,
+    probeUploadReady: (key) => probePlatformUploadReady(key, pageMap[key], job),
+    fillAndSave: (key) => fillHandlers[key](pageMap[key], job),
+    wakeUpPage: async (key) => {
+      await bringToFront(pageMap[key]);
+      await pageMap[key].waitForTimeout(1000);
+      await muteAndPausePage(pageMap[key]);
+    },
+    pollIntervalMs: isImageMode ? 800 : 2000,
+    probeFallbackAfterMs,
+    onEvent: logPipelineEvent,
+  });
+
+  const results = runRes.fillResults;
   const allOk = Object.values(results).every((r) => r.status === "ok");
   return {
     stage: "pass1",
@@ -276,22 +406,23 @@ async function runPass1(ctx, job) {
     taskName: job.taskName,
     pageLabels,
     allOk,
+    elapsedSec: Number((runRes.elapsedMs / 1000).toFixed(1)),
     nextAction: allOk
       ? "所有平台 Pass 1 均已绿灯存稿，可直接运行 --stage pass2 做统一复开总检。"
       : "存在非 ok 平台：请针对 needs_agent_fallback / needs_user_handoff 的平台单独接管修复后，再运行 --stage pass2。",
     results,
+    timeline: runRes.timeline,
   };
 }
 
 /**
- * Pass 2：五平台统一复开总检 + 微信原页设置最终视频标注 + X 核验缩略图进撰写页 + 全页恢复暂停未静音。
+ * Pass 2（独立复开总检 / 单平台修补后复核入口）：五平台或指定平台复开核验 + 微信原页标注 + 音频恢复暂停未静音。
  */
 async function runPass2(ctx, job) {
   const task = await resolveSpace(ctx, job, true);
   const pageLabels = job.pageLabels || {};
   const results = {};
   const audioRestored = {};
-
   const isImageMode = job.mode === "image";
 
   for (const key of job.platforms) {
@@ -301,21 +432,7 @@ async function runPass2(ctx, job) {
       continue;
     }
     const page = task.page(label);
-    if (isImageMode) {
-      if (key === "xhs") results[key] = await xhsImageReopenAndVerify(page, job);
-      else if (key === "douyin") results[key] = await douyinImageReopenAndVerify(page, job);
-      else if (key === "wechat") results[key] = await wechatImageVerifyAndLabel(task, page, job);
-      else if (key === "wechat_mp") results[key] = await wechatMpImageReopenAndVerify(page, job);
-      else if (key === "x") results[key] = await xImageFillAndVerify(page, job);
-      else if (key === "bilibili") results[key] = { status: "ok", note: "B 站动态无草稿箱，已在 Pass 1 保留原发布页交接。" };
-    } else {
-      if (key === "xhs") results[key] = await xhsReopenAndVerify(page, job);
-      else if (key === "douyin") results[key] = await douyinReopenAndVerify(page, job);
-      else if (key === "bilibili") results[key] = await bilibiliReopenAndVerify(page, job);
-      else if (key === "wechat") results[key] = await wechatVerifyAndLabel(task, page, job);
-      else if (key === "x") results[key] = await xVerifyAndCompose(page, job);
-    }
-
+    results[key] = await runPlatformVerify(task, key, page, job, isImageMode);
     audioRestored[key] = await restorePausedUnmuted(page);
   }
 
@@ -354,6 +471,7 @@ async function runFinish(ctx, job) {
 
 export async function runStage(ctx, payload) {
   if (payload.stage === "offline") return runOfflineDrill(ctx, payload.skillRoot);
+  if (payload.stage === "pipeline" || payload.stage === "auto") return runPipeline(ctx, payload.job);
   if (payload.stage === "pass1") return runPass1(ctx, payload.job);
   if (payload.stage === "pass2") return runPass2(ctx, payload.job);
   if (payload.stage === "finish") return runFinish(ctx, payload.job);

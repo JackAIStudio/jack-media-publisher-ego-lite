@@ -538,6 +538,36 @@ console.log(JSON.stringify(out));
             self.assertNotEqual(r_gif.returncode, 0, 'Expected .gif to be blocked in image mode')
             self.assertIn('.gif', r_gif.stderr)
 
+    def test_ready_first_pipeline_scheduler_and_douyin_preview_fix(self):
+        # 1. 运行纯 Node 抢跑调度器单元测试（抢跑、早复查、单线程前台互斥、故障隔离、唤醒与软降级）
+        sched_test = subprocess.run(
+            ['node', '--test', str(ROOT / 'tests/test_scheduler.mjs')],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            sched_test.returncode,
+            0,
+            f'Scheduler tests failed:\n{sched_test.stdout}\n{sched_test.stderr}',
+        )
+
+        # 2. 只读探针严禁调用 bringToFront 或 click，确保非侵入式并发探测不抢焦点
+        probes_src = (ROOT / 'scripts/lib/probes.mjs').read_text(encoding='utf-8')
+        self.assertNotRegex(probes_src, r'\bbringToFront\s*\(')
+        self.assertNotRegex(probes_src, r'\.\s*(?:click|fill|press|mouse\.click)\s*\(')
+
+        # 3. 抖音切回「预览视频」前必须先 scrollIntoView 并校验视口内坐标，防负坐标空点
+        dy_src = (ROOT / 'scripts/lib/douyin.mjs').read_text(encoding='utf-8')
+        fn_block = dy_src.split('async function ensureDouyinVideoPreviewTab', 1)[1].split('export async function douyinInspectAndInject', 1)[0]
+        self.assertIn('scrollIntoView', fn_block)
+        self.assertIn('r.top >= 0', fn_block)
+
+        # 4. run.mjs 必须支持 pipeline/auto 阶段并采用流式 spawn 透传 stderr 进度
+        run_src = (ROOT / 'scripts/run.mjs').read_text(encoding='utf-8')
+        self.assertIn('"pipeline"', run_src)
+        self.assertIn('process.stderr.write', run_src)
+
 
 if __name__ == '__main__':
     unittest.main()

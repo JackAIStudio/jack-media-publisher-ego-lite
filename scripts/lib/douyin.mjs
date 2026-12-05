@@ -90,13 +90,27 @@ export async function setDouyinSavePermission(page, allowDownload = true) {
  * 切回「预览视频」Tab 以便正向读取真实云端 <video> 时长与流地址。
  */
 async function ensureDouyinVideoPreviewTab(page) {
-  const tabRect = await page.evaluate(() => {
+  const scrolled = await page.evaluate(() => {
     const el = [...document.querySelectorAll("div, span, button")].find((n) => {
       if (n.children.length > 1) return false;
       const t = (n.innerText || "").trim();
       if (t !== "预览视频") return false;
       const r = n.getBoundingClientRect();
       return r.width > 20 && r.height > 12 && r.height < 60;
+    });
+    if (!el) return false;
+    el.scrollIntoView({ block: "center", behavior: "instant" });
+    return true;
+  });
+  if (!scrolled) return false;
+  await page.waitForTimeout(250);
+  const tabRect = await page.evaluate(() => {
+    const el = [...document.querySelectorAll("div, span, button")].find((n) => {
+      if (n.children.length > 1) return false;
+      const t = (n.innerText || "").trim();
+      if (t !== "预览视频") return false;
+      const r = n.getBoundingClientRect();
+      return r.width > 20 && r.height > 12 && r.height < 60 && r.top >= 0 && r.bottom <= window.innerHeight;
     });
     if (!el) return null;
     const r = el.getBoundingClientRect();

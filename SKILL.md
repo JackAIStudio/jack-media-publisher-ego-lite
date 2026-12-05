@@ -24,18 +24,19 @@ disable-model-invocation: true
   - 分发伴生文案配置（可选）：优先读取本地私有文件 `local/copy-profile.md`（已在 `.gitignore` 中忽略，可软链接自作者私有仓库）；若同目录下挂载了历史语料（如 `local/moments/style_corpus.md`），遇到新题材可按需检索 2–3 条同类过往表达参考；未配置时参考通用范例 [copy-profile.example.md](<references/copy-profile.example.md>)
   - 快速通道脚本入口：[run.mjs](<scripts/run.mjs>)
 
-## 执行思维：快速通道（Fast Path）+ Agent 自主兜底
+## 执行思维：事件驱动抢跑流水线（Ready-First Pipeline）+ Agent 自主兜底
 
-本技能提供参数化脚本 [run.mjs](<scripts/run.mjs>) 作为**两段式快速通道**，但**脚本只是加速通道，不是刚性边界**——任何平台前端都可能随时改版，脚本失败绝不意味着任务做不了，而是进入 Agent 自主诊断与兜底阶段：
+本技能提供参数化脚本 [run.mjs](<scripts/run.mjs>) 作为**事件驱动抢跑快速通道**，但**脚本只是加速通道，不是刚性边界**——任何平台前端都可能随时改版，脚本失败绝不意味着任务做不了，而是进入 Agent 自主诊断与兜底阶段：
 
-1. **优先走两段式快速通道（少轮次、低上下文、0 冗余截图）**：
-   - **Pass 1（批量填稿存稿）**：先一口气跑完所有目标平台（默认五平台：小红书、抖音、B 站、微信视频号、X）的「验登录 → 并行投递视频 → 静音 → 填标题/话题/声明/封面 → 存草稿（X 进 Media Studio 填标题与按成片方向匹配的缩略图）」，利用后序平台的时间自然覆盖微信视频号与 X 后台转码及各平台草稿落盘延迟；
-   - **Pass 2（统一复开总检）**：国内四平台统一从草稿入口复开回读字段、话题实体、声明与封面真实像素，视频号在原编辑页补完「视频标注」，X 核验 `/1/library/get.json` 缩略图并打开留空撰写页，五页全部恢复「暂停 + 取消静音」；
-   - **Finish（独立交接）**：全绿灯后，单独一步 `finish({ keep })` 只留最终编辑/撰写页交接。
+1. **优先走事件驱动抢跑流水线（`--stage pipeline`，零空等、实时日志、0 冗余截图）**：
+   - **并行注入 + 非侵入式只读探针（`probes.mjs`）**：开空间并验登录后，五平台（小红书、抖音、B 站、微信视频号、X）同时起传素材；后台上传/转码期间，调度器（`scheduler.mjs`）并发运行只读探针监测每个平台的完成/解锁态，绝不抢前台焦点；
+   - **谁先传完谁先填、存完趁间隙立刻复查**：任意平台一检测到上传/转码就绪，立即拿前台互斥锁完成填稿与存草稿（0 秒等待直存）；存稿满短冷却（视频 4s / 图文 2.5s）后，**不等其余慢平台上传完毕**，直接趁空窗期把已存稿的平台逐个复开总检（微信在原页补设最终「视频标注」、X 核验缩略图进留空撰写页）并恢复「暂停 + 取消静音」；
+   - **实时进度流 + 兼容旧两段式**：`run.mjs` 实时透传每步状态跃迁到 `stderr`，告别黑箱干等；原有的 `--stage pass1`（已同步升级为按就绪抢跑存稿）与 `--stage pass2`（单平台修补后复核或独立总检）继续保留兼容；
+   - **Finish（独立交接）**：全绿灯并写完 `local/progress-*.json` 后，单独一步 `--stage finish` 调用 `finish({ keep })` 只留最终编辑/撰写页交接；
    - **正常流程不截全屏图、不打印整页 snapshot**，只靠结构化 JSON 回读确认；仅在回读异常或页面改版排障时按需观察，避免上下文膨胀拖慢推理。
 2. **失败隔离与按步接管（Graceful Fallback）**：
-   - 脚本内五平台彼此隔离执行，任何一步因前端改版、未知弹窗或验收红灯失败时，会**保留该平台现场标签页**并返回精简 JSON（`status: "needs_agent_fallback"`、`failedStep`、`reason`、`diagnostics`），其余绿灯平台不受影响；
-   - 收到 `needs_agent_fallback` 后，Agent **不要从头重跑全套**，而是直接切入该平台对应的 `spaceId` 和 `pageLabel`，用 `page.snapshot()` / `page.evaluate()` 观察真实 DOM、自主想办法完成当前失败步骤并按 [verification.md](<references/verification.md>) 复开验收；
+   - 脚本内五平台彼此隔离执行，任何一步因前端改版、未知弹窗或验收红灯失败时，会**保留该平台现场标签页**并返回精简 JSON（`status: "needs_agent_fallback"`、`failedStep`、`reason`、`diagnostics`），其余绿灯平台不仅不受影响，而且在 `pipeline` 模式下已经连复开总检都全部跑完；
+   - 收到 `needs_agent_fallback` 后，Agent **不要从头重跑全套**，而是直接切入该平台对应的 `spaceId` 和 `pageLabel`，用 `page.snapshot()` / `page.evaluate()` 观察真实 DOM、自主完成当前失败步骤后单跑 `--stage pass2 --platforms <failed>` 复核；
    - 收到 `needs_user_handoff`（如未登录、抖音已有其他未发布「继续编辑」草稿防覆盖、小红书本地草稿满 100 条）时，立即停住该平台并向 Jack 汇报或交接；
    - 事后如确认为平台长期改版，可顺手将新选择器回写到 `scripts/lib/` 与 `references/selectors.md`，让快速通道越用越稳。
 
@@ -53,17 +54,17 @@ node ~/.agents/skills/jack-media-publisher-ego-lite/scripts/run.mjs \
   --job ~/.agents/skills/jack-media-publisher-ego-lite/local/job-example.json \
   --dry-run
 
-# 1. Pass 1：开空间 + 验登录 + 并行传视频 + 批量填稿与存草稿（自动回写 spaceId 与 pageLabels）
+# 1. Pipeline（推荐默认）：开空间 + 验登录 + 并行起传 + 谁先传完谁先填稿存草稿 + 趁慢平台上传间隙直接复开总检与恢复音频
 node ~/.agents/skills/jack-media-publisher-ego-lite/scripts/run.mjs \
   --job ~/.agents/skills/jack-media-publisher-ego-lite/local/job-example.json \
-  --stage pass1
+  --stage pipeline
 
-# 2. Pass 2：五平台统一复开总检 + 微信原页设视频标注 + X 核验缩略图进撰写页 + 全页恢复暂停未静音
+# （可选分步 / 单平台修补复核：--stage pass1 仅按就绪抢跑存稿；--stage pass2 独立复开总检）
 node ~/.agents/skills/jack-media-publisher-ego-lite/scripts/run.mjs \
   --job ~/.agents/skills/jack-media-publisher-ego-lite/local/job-example.json \
-  --stage pass2
+  --stage pass2 --platforms douyin
 
-# 3. 写完 local/progress-*.json 且全绿灯后，单独一步留页交接（可用 --platforms 仅重跑单平台）
+# 2. 写完 local/progress-*.json 且全绿灯后，单独一步留页交接
 node ~/.agents/skills/jack-media-publisher-ego-lite/scripts/run.mjs \
   --job ~/.agents/skills/jack-media-publisher-ego-lite/local/job-example.json \
   --stage finish

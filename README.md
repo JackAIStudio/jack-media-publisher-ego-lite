@@ -61,7 +61,7 @@ git -C "$HOME/.agents/skills/jack-media-publisher-ego-lite" pull --ff-only
 
 ## 快速通道脚本与 Agent 兜底
 
-仓库自带参数化快速通道脚本 [`scripts/run.mjs`](<scripts/run.mjs>)（`--dry-run` / `--stage pass1|pass2|finish|offline`），以「两段式流水线（先批量填稿存草稿 → 再统一复开总检）」减少模型推理轮次与冗余截屏。脚本仅是加速通道：五平台彼此隔离执行，任何平台如因前端改版或异常弹窗返回 `needs_agent_fallback`，现场标签页会原样保留并交由助手接管排查补齐，绝不会阻断其余平台。
+仓库自带参数化快速通道脚本 [`scripts/run.mjs`](<scripts/run.mjs>)（`--dry-run` / `--stage pipeline|pass1|pass2|finish|offline`），采用**事件驱动抢跑流水线**（五平台并行起传 → 非侵入式只读探针实时监测谁先传完 → 谁先传完谁先拿前台填稿存草稿 → 存完冷却几秒直接趁慢平台上传间隙完成复开总检），全程实时流式输出进度日志，同时保留 `pass1`/`pass2` 分步与单平台修补复核入口。脚本仅是加速通道：五平台彼此隔离执行，任何平台如因前端改版或异常弹窗返回 `needs_agent_fallback`，现场标签页会原样保留并交由助手接管排查补齐，绝不会阻断其余平台。
 
 ## 伴生分发文案（私有定制插槽）
 
