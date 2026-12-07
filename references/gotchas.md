@@ -101,6 +101,7 @@ B 站封面编辑器包含 **#editor_4_3（首页推荐）** 和 **#editor_16_9�
    - **根因**：Ego Lite 在 `createTaskSpace`（初始 `p1`）与 `task.newPage()` 底层会硬编码调用 Chromium 内核的 `chrome::SetTabAudioMuted(wc, true, AUDIO_INDICATOR)`，且在 `finish()` / `handOff()` 移交用户后**不会自动解除**。网页 DOM 层的 `video.muted = false` 无法穿透浏览器进程级标签页静音，导致用户交接后播放任何平台视频都听不到声音。
    - **永久规避（已内置于 `runner.mjs` / `utils.mjs`）**：开新标签页时，把默认静音的 `p1` 仅作跳板，通过 `spawnUnmutedPage(task, launcherPage)`（加载 `data:text/html,<a id="ego-unmuted-spawn" href="about:blank" target="_blank">open</a>` 并配合 `waitForEvent("popup")` 点击弹出新页）生出**天生不带内核硬静音**的平台标签页，生完立即关闭跳板页。任务执行期仍靠 DOM `muteAndPausePage()` 静音防打扰，交接前 `restorePausedUnmuted()` 还原后用户点播放即可直接出声。
    - **手工开页 / 历史标签页兜底**：如果某页签（如手工 `task.newPage()` 开的 X 标签页）仍被 Ego Lite 内核静音，播放视频后**直接用鼠标左键单击标签页标题栏上带斜杠的 🔇 小喇叭图标本身**即可立刻解开；**切勿**走右键菜单「将网站静音 → 取消网站静音」（该菜单项对普通 `https://` 网页只改站点权限，不会清除 `AUDIO_INDICATOR` 标签级静音）。
+5. **Agent 手动兜底脚本切前台切勿调 `page.bringToFront()` / `page.activate()`（2026-12-07 实测）**：Ego Lite 的 `page` 实例不暴露原生 `bringToFront` 或 `activate` 方法，直接调用会抛 `TypeError: page.bringToFront is not a function`。手动接管修补（如小红书话题建议面板偶发落选某话题后现场补填）时，必须调 `await page.cdp("Page.bringToFront")` 或直接复用 `scripts/lib/utils.mjs` 导出的 `bringToFront(page)`。
 
 ---
 
