@@ -137,6 +137,20 @@ const isPanelActive = id =>
 
 ---
 
+## 定时发布控件与回读（2026-12-07 实测）
+
+仅在作者显式指定 `scheduleAt` 时由 `scripts/lib/schedule.mjs` 于 Pass 2 复开总检后调用，绝不点击任何最终提交按钮。
+
+| 平台 | 开关 / 单选入口 | 时间输入 / 面板控件 | 安全失焦位与回读方式 | 严禁误点控件 |
+|---|---|---|---|---|
+| **小红书** | `.post-time-wrapper .d-switch`（检查内部 `input[type="checkbox"].checked`） | `.post-time-wrapper .date-picker-container input.d-text`（直接 `page.fill("YYYY-MM-DD HH:mm")` + `Enter`） | 点外层 `.publish-page-content-settings-header .title` 失焦（**绝不点 `.has-tips`**，会反手关掉开关）；回读 `input.value` 与开关 `checked` | `<xhs-publish-btn>` 内的「发布 / 定时发布」 |
+| **抖音** | `.schedule-part-V615Zn` 内包含「定时」的 `<label>` 坐标点击 | `.schedule-part-V615Zn input.semi-input`（必须 `page.fill("YYYY-MM-DD HH:mm")` + `Enter`，`Meta+a` 键盘直打无效） | 点文本为「发布设置」的 `.title-bu2hyo` 失焦；必须读 **`<label data-checked="true">`**（原生 checkbox `checked` 失真）并精确比对 `input.value` 防 `<2h` 静默回弹 | 底部红色主按钮「发布」 |
+| **B 站** | `.time-container .switch-container`（激活后带 `switch-container-active`） | 非 `<input>`：日期点 `.d-time-container .date-picker-date` 选 `.date-picker-body-wrp`；时间点 `.d-time-container .date-picker-timer` 在两列 `.time-picker-panel-select-wrp` 中**先点小时等解除 `time-select-disabled` 再点 5 分钟步长分钟** | 点 `.time-container h3.section-title-content-main` 收起；回读 `.date-picker-date .date-show` 与 `.date-picker-timer .date-show` | `.submit-add`（「立即投稿」） |
+| **微信视频号** | `wujie-app` shadowRoot 内 `.post-time-wrap` 文本为「定时」的 `<label>` | 先点 `.weui-desktop-picker__dt`（外层主框 `readonly`）展开日历，跨日选 `.weui-desktop-picker__table`，再点内层 `input[placeholder="请选择时间"]` 展开两列 **`<ol class="weui-desktop-picker__time__panel">`**（非 `<ul>`），先选小时再选分钟 | 点 `.post-time-wrap .label` 收起；回读 `input[placeholder="请选择发表时间"].value` 并确认原页视频标注未丢失（设完不再点保存草稿） | 底部「发表」按钮 |
+| **X（Media Studio）** | 撰写弹窗底部 `button.iOWTLxsI`（须用 `page.click` 自动滚入视口，避免矮视口坐标出界） | `.DatePicker` 内通过年月 `<select>` 与 `.Calendar-body` 选日期，时间框 `input.KwmPsjZt` 用 `page.fill` 填 **12 小时制**（如 `"8:00 PM"`）+ `Enter`，再点击与「清除」并排的气泡内纯前端「保存」按钮 | 回读 `button.iOWTLxsI` 文本已从「定时发送排期」更新为具体日期时间（如 `12月7日 下午8:00`） | 右下角主提交按钮 **`button.tweetbtn`**（设完排期后文案会由「帖子」变为「完成」） |
+
+---
+
 ## 原生图文模式实测控件
 
 原生图文模式（`mode: "image"`）在小部分核心控件上与视频页不同（2026-11-28 实测）：

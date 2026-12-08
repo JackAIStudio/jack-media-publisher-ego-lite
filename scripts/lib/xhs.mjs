@@ -864,7 +864,7 @@ export async function xhsReopenAndVerify(page, job) {
       issues.push(`存在未授权关联活动: ${verified.linkedActivities.join("、")}，必须点击「取消关联」解除`);
     }
     const sched = verified.switches.find((s) => s.text.includes("定时"));
-    if (sched?.checked) issues.push("定时发布开关被意外打开，必须关闭");
+    if (!job.xhs?.scheduleAt && sched?.checked) issues.push("定时发布开关被意外打开，必须关闭");
     const origSw = verified.switches.find((s) => s.text.includes("原创"));
     if (job.original && !origSw?.checked) issues.push("原创声明未勾选");
     const contentDecl = verified.decl[0] || "";

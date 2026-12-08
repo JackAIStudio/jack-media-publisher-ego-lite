@@ -264,6 +264,124 @@ const DEFAULT_IMAGE_PLATFORMS = ["xhs", "douyin", "wechat", "wechat_mp"];
 const ALLOWED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".bmp"]);
 export const WECHAT_NO_LOCATION = "不显示位置";
 
+const SCHEDULE_PLATFORM_RULES = {
+  xhs: { name: "小红书", minMinutes: 60, maxDays: 14, stepMinutes: 1 },
+  douyin: { name: "抖音", minMinutes: 120, maxDays: 14, stepMinutes: 1 },
+  bilibili: { name: "B 站", minMinutes: 5, maxDays: 15, stepMinutes: 5 },
+  wechat: { name: "微信视频号", minMinutes: 5, maxDays: 30, stepMinutes: 1 },
+  x: { name: "X（Media Studio）", minMinutes: 5, maxDays: 365 * 5, stepMinutes: 1 },
+};
+
+/**
+ * 解析定时发布时间字符串（支持 "YYYY-MM-DD HH:mm" 或 "YYYY-MM-DDTHH:mm"，按本机/北京时间解释）。
+ * 严格校验公历日期有效性（拦截如 2026-02-30）并附带 X 所需的 12 小时制 AM/PM 表示。
+ */
+export function parseScheduleAt(rawValue) {
+  if (rawValue == null) return null;
+  const trimmed = String(rawValue).trim();
+  if (!trimmed || trimmed.toLowerCase() === "none" || trimmed === "不定时") return null;
+
+  const m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/);
+  if (!m) {
+    return {
+      error: `定时发布时间格式无效 "${trimmed}"，必须使用 "YYYY-MM-DD HH:mm"（例如 "2026-12-07 20:00"）。`,
+    };
+  }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return { error: `定时发布时间数值越界 "${trimmed}"。` };
+  }
+  const dt = new Date(year, month - 1, day, hour, minute, 0, 0);
+  if (
+    dt.getFullYear() !== year ||
+    dt.getMonth() !== month - 1 ||
+    dt.getDate() !== day ||
+    dt.getHours() !== hour ||
+    dt.getMinutes() !== minute
+  ) {
+    return { error: `定时发布日期不存在 "${trimmed}"（请检查大小月或闰年）。` };
+  }
+
+  const date = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const time = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  const ampm = hour >= 12 ? "PM" : "AM";
+  const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+  const time12 = `${hour12}:${String(minute).padStart(2, "0")} ${ampm}`;
+
+  return {
+    raw: trimmed,
+    formatted: `${date} ${time}`,
+    date,
+    time,
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    hour12,
+    ampm,
+    time12,
+    timestampMs: dt.getTime(),
+  };
+}
+
+/**
+ * 归一化并校验单平台的定时发布配置（支持顶级 scheduleAt 与各平台独立覆写/关闭）。
+ */
+function resolvePlatformSchedule(platformKey, platformCfg, topScheduleAt, nowMs, errors, warnings, skipTimeWindowCheck = false) {
+  const hasOwn = platformCfg && Object.prototype.hasOwnProperty.call(platformCfg, "scheduleAt");
+  const raw = hasOwn ? platformCfg.scheduleAt : topScheduleAt;
+  if (raw == null || raw === "") return null;
+  if (typeof raw === "string" && ["none", "不定时"].includes(raw.trim().toLowerCase())) return null;
+
+  const parsed = parseScheduleAt(raw);
+  if (!parsed) return null;
+  if (parsed.error) {
+    errors.push(`${SCHEDULE_PLATFORM_RULES[platformKey]?.name || platformKey}: ${parsed.error}`);
+    return null;
+  }
+
+  const rule = SCHEDULE_PLATFORM_RULES[platformKey];
+  if (!rule) return parsed;
+
+  if (rule.stepMinutes > 1 && parsed.minute % rule.stepMinutes !== 0) {
+    errors.push(
+      `${rule.name}定时发布分钟仅支持 ${rule.stepMinutes} 分钟整点步长（00/05/.../55），当前 "${parsed.formatted}" 的分钟为 :${String(parsed.minute).padStart(2, "0")}，请调整为 5 的倍数。`
+    );
+  }
+
+  if (!skipTimeWindowCheck) {
+    const diffMs = parsed.timestampMs - nowMs;
+    const minMs = rule.minMinutes * 60 * 1000;
+    const maxMs = rule.maxDays * 24 * 60 * 60 * 1000;
+    if (diffMs < minMs) {
+      const minDesc = rule.minMinutes >= 60 ? `${rule.minMinutes / 60} 小时` : `${rule.minMinutes} 分钟`;
+      const extraHint =
+        platformKey === "douyin"
+          ? "（实测抖音填入不足 2 小时的时间不会弹窗报错，而是静默回弹到最早合法值）"
+          : "";
+      errors.push(
+        `${rule.name}定时发布要求至少提前 ${minDesc}，当前 "${parsed.formatted}" 距离现在仅约 ${Math.floor(diffMs / 60000)} 分钟${extraHint}。`
+      );
+    } else if (diffMs > maxMs) {
+      errors.push(
+        `${rule.name}定时发布最晚支持未来 ${rule.maxDays} 天内，当前 "${parsed.formatted}" 已超出上限。`
+      );
+    } else if (diffMs - minMs < 10 * 60 * 1000) {
+      warnings.push(
+        `${rule.name}定时时间 "${parsed.formatted}" 紧贴最早提前下限（余量不足 10 分钟），考虑到上传与填稿耗时，建议再延后 10–15 分钟。`
+      );
+    }
+  }
+
+  return parsed;
+}
+
 /**
  * 归一化图文背景音乐配置：
  * - undefined / null -> { action: "unset", query: "", prefer: "" }
@@ -805,6 +923,31 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
     warnings.push("未指定 job.bilibili.category（B 站分区），默认将尝试「人工智能」，建议按成片主旨显式指定。");
   }
 
+  // 解析并校验可选定时发布配置（仅预填时间，绝不代点最终发布或提交排期按钮）
+  const nowMs = typeof options.nowMs === "number" ? options.nowMs : Date.now();
+  const skipScheduleWindow = Boolean(options.skipScheduleWindow);
+  const topScheduleAt = typeof job.scheduleAt === "string" ? job.scheduleAt.trim() : "";
+  const schedules = {};
+  for (const pKey of platforms) {
+    schedules[pKey] = resolvePlatformSchedule(
+      pKey,
+      job[pKey],
+      topScheduleAt,
+      nowMs,
+      errors,
+      warnings,
+      skipScheduleWindow
+    );
+  }
+  if (Object.values(schedules).some(Boolean)) {
+    const hasWechatOrDouyin = Boolean(schedules.wechat || schedules.douyin || schedules.x);
+    if (hasWechatOrDouyin) {
+      warnings.push(
+        "已配置定时发布预填（仅预填时间、绝不代点提交）：抖音/微信视频号/X 定时设置不随草稿持久化（微信视频号开定时会直接禁用保存草稿），流水线将在复开草稿总检完成后的最后一步统一预填；此外微信视频号登录态约 1–2 小时易过期，留页后请及时手动确认提交。"
+      );
+    }
+  }
+
   if (errors.length) {
     const err = new Error("任务配置校验未通过:\n- " + errors.join("\n- "));
     err.validationErrors = errors;
@@ -858,6 +1001,7 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
     allowActivities,
     allowBlackBars,
     location: topLocation,
+    scheduleAt: topScheduleAt,
     topics: baseTopics,
     xhs: {
       title: job.xhs?.title || title,
@@ -865,6 +1009,7 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
       topics: job.xhs?.topics || baseTopics.slice(0, 5),
       location: xhsLoc.location,
       locationQuery: xhsLoc.locationQuery,
+      scheduleAt: schedules.xhs || null,
       videoPath: xhsVideoPath,
       coverRatio: xhsCoverRatio,
       coverPath: covers[xhsCoverRatio]?.path || null,
@@ -875,6 +1020,7 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
       topics: job.douyin?.topics || baseTopics.slice(0, 5),
       location: douyinLoc.location,
       locationQuery: douyinLoc.locationQuery,
+      scheduleAt: schedules.douyin || null,
       videoPath: douyinVideoPath,
       allowDownload: job.douyin?.allowDownload !== false,
       allowContinueExisting: Boolean(job.douyin?.allowContinueExisting),
@@ -887,6 +1033,7 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
       tags: biliTags.slice(0, 10),
       description: job.bilibili?.description ?? baseDescription,
       authDeclaration: job.bilibili?.authDeclaration === true, // 默认不勾选「内容为自制：未经作者允许，禁止转载」
+      scheduleAt: schedules.bilibili || null,
       videoPath: bilibiliVideoPath,
       cover4x3: covers["4x3"]?.path || null,
       cover16x9: covers["16x9"]?.path || null,
@@ -897,6 +1044,7 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
       shortTitle,
       location: wechatLoc.location,
       locationQuery: wechatLoc.locationQuery,
+      scheduleAt: schedules.wechat || null,
       videoPath: wechatVideoPath,
       cover3x4: covers["3x4"]?.path || null,
       cover4x3: covers["4x3"]?.path || null,
@@ -905,6 +1053,7 @@ export function validateAndNormalizeJob(rawJob, options = {}) {
       title: xTitle,
       description: job.x?.description || "",
       tweetText: job.x?.tweetText || "",
+      scheduleAt: schedules.x || null,
       videoPath: xVideoPath,
       coverRatio: xCoverRatio,
       coverPath: xCoverPath,

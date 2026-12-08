@@ -151,7 +151,8 @@ console.log("__JACK_PUBLISHER_START__" + JSON.stringify(result) + "__JACK_PUBLIS
   }
 
   const skipFrameAudit = !args.dryRun && (args.stage === "pass2" || args.stage === "finish");
-  const normalized = validateAndNormalizeJob(rawJob, { skipFrameAudit });
+  const skipScheduleWindow = !args.dryRun && args.stage === "finish";
+  const normalized = validateAndNormalizeJob(rawJob, { skipFrameAudit, skipScheduleWindow });
 
   if (args.dryRun) {
     console.log(

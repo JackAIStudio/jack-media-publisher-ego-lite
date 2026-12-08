@@ -106,7 +106,7 @@ class PublishingRules(unittest.TestCase):
         scripts = sorted((ROOT / 'scripts').rglob('*.mjs'))
         self.assertGreaterEqual(len(scripts), 6, 'Expected modular fast-path scripts under scripts/')
         forbidden_publish_click = re.compile(
-            r'''(?:click|press)\s*\([^)]*(?:发布笔记|立即投稿|text="发布"|text="发表"|has-text\("发布"\)|has-text\("发表"\)|text="帖子"|has-text\("帖子"\)|预排期帖子|定时发布|安排时间)'''
+            r'''(?:click|press)\s*\([^)]*(?:发布笔记|立即投稿|text="发布"|text="发表"|has-text\("发布"\)|has-text\("发表"\)|text="帖子"|has-text\("帖子"\)|tweetbtn|预排期帖子|定时发布|安排时间)'''
         )
         for script in scripts:
             with self.subTest(script=str(script.relative_to(ROOT))):
@@ -308,7 +308,7 @@ console.log(JSON.stringify(out));
                 self.assertNotIn('默认目标「温州世贸大厦」', text)
         skill = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
         self.assertIn('绝不写死', skill)
-        self.assertIn('每次必问', skill)
+        self.assertRegex(skill, r'同城地点默认全平台留空|每次必问')
 
         with tempfile.TemporaryDirectory() as tmpdir:
             job_path = Path(tmpdir) / 'job_loc.json'
@@ -567,6 +567,116 @@ console.log(JSON.stringify(out));
         run_src = (ROOT / 'scripts/run.mjs').read_text(encoding='utf-8')
         self.assertIn('"pipeline"', run_src)
         self.assertIn('process.stderr.write', run_src)
+
+    def test_schedule_at_validation_and_rules(self):
+        # 1. 文档必须沉淀五平台定时发布规则、控件、暗坑与绝不代点红线
+        for rel in ('SKILL.md', 'references/platforms.md', 'references/selectors.md', 'references/gotchas.md', 'references/verification.md'):
+            text = (ROOT / rel).read_text(encoding='utf-8')
+            with self.subTest(file=rel):
+                self.assertIn('scheduleAt', text)
+                self.assertIn('tweetbtn', text)
+
+        gotchas = (ROOT / 'references/gotchas.md').read_text(encoding='utf-8')
+        self.assertIn('静默回弹', gotchas)
+        self.assertIn('weui-desktop-btn_disabled', gotchas)
+        self.assertIn('time-select-disabled', gotchas)
+        self.assertIn('KwmPsjZt', gotchas)
+
+        # 2. 直接测试 validate.mjs 中的 parseScheduleAt 与分平台边界硬校验（确定性固定 nowMs）
+        validate_url = (ROOT / 'scripts/lib/validate.mjs').as_uri()
+        clip_path = str(ROOT / 'fixtures/clip.mp4')
+        cover_path = str(ROOT / 'fixtures/cover-3x4.png')
+        probe_js = f"""
+import {{ parseScheduleAt, validateAndNormalizeJob }} from {json.dumps(validate_url)};
+
+const baseNow = new Date(2026, 11, 7, 12, 0, 0, 0).getTime(); // 2026-12-07 12:00
+const baseJob = {{
+  title: "定时发布校验测试",
+  video: {json.dumps(clip_path)},
+  covers: {{ "3x4": {json.dumps(cover_path)} }},
+  topics: ["AI"],
+  original: true,
+  aiGenerated: true,
+  bilibili: {{ category: "人工智能" }},
+}};
+
+function check(patch, opts = {{}}) {{
+  try {{
+    const norm = validateAndNormalizeJob({{ ...baseJob, ...patch }}, {{ skipProbe: true, nowMs: baseNow, ...opts }});
+    return {{ ok: true, norm }};
+  }} catch (e) {{
+    return {{ ok: false, errors: e.validationErrors || [e.message] }};
+  }}
+}}
+
+const out = {{
+  t00: parseScheduleAt("2026-12-07 00:05"),
+  t12: parseScheduleAt("2026-12-07 12:30"),
+  t20: parseScheduleAt("2026-12-07 20:00"),
+  badDate: parseScheduleAt("2026-02-30 20:00"),
+  badFmt: parseScheduleAt("2026/12/07 20:00"),
+  // 合法五平台通用时间（+8 小时、5 分钟整点）
+  validAll: check({{ scheduleAt: "2026-12-07 20:00" }}),
+  // 仅提前 90 分钟：小红书/B站/视频号/X 通过，但抖音(<2h)拦截
+  dyTooSoon: check({{ scheduleAt: "2026-12-07 13:30" }}),
+  // 非 5 分钟步长：B站拦截
+  biliBadStep: check({{ scheduleAt: "2026-12-07 20:03" }}),
+  // 单平台覆写 + 显式关闭抖音和 B 站定时，90 分钟提前对剩余三端合法
+  perPlatform: check({{
+    scheduleAt: "2026-12-07 13:30",
+    douyin: {{ scheduleAt: "none" }},
+    bilibili: {{ category: "人工智能", scheduleAt: "" }},
+    x: {{ scheduleAt: "2026-12-08 09:15" }},
+  }}),
+  // 超出 14 天上限：小红书与抖音拦截
+  over14d: check({{ scheduleAt: "2026-12-22 20:00" }}),
+  // finish 阶段跳过时间窗口校验（如已过原定时）
+  finishSkip: check({{ scheduleAt: "2026-12-07 11:00" }}, {{ skipScheduleWindow: true }}),
+}};
+console.log(JSON.stringify(out));
+"""
+        proc = subprocess.run(['node', '--input-type=module', '-e', probe_js], capture_output=True, text=True, check=True)
+        res = json.loads(proc.stdout)
+
+        # 12 小时制转换校验
+        self.assertEqual(res['t00']['time12'], '12:05 AM')
+        self.assertEqual(res['t12']['time12'], '12:30 PM')
+        self.assertEqual(res['t20']['time12'], '8:00 PM')
+        self.assertIn('error', res['badDate'])
+        self.assertIn('error', res['badFmt'])
+
+        # 合法通用定时五端归一化
+        self.assertTrue(res['validAll']['ok'], res['validAll'])
+        norm_all = res['validAll']['norm']
+        for p in ('xhs', 'douyin', 'bilibili', 'wechat', 'x'):
+            self.assertEqual(norm_all[p]['scheduleAt']['formatted'], '2026-12-07 20:00')
+        self.assertEqual(norm_all['x']['scheduleAt']['time12'], '8:00 PM')
+
+        # 抖音 <2 小时拦截
+        self.assertFalse(res['dyTooSoon']['ok'])
+        self.assertTrue(any('抖音' in e and '2 小时' in e for e in res['dyTooSoon']['errors']))
+
+        # B 站非 5 分钟步长拦截
+        self.assertFalse(res['biliBadStep']['ok'])
+        self.assertTrue(any('B 站' in e and '5 分钟' in e for e in res['biliBadStep']['errors']))
+
+        # 单平台覆写与关闭
+        self.assertTrue(res['perPlatform']['ok'], res['perPlatform'])
+        norm_pp = res['perPlatform']['norm']
+        self.assertIsNone(norm_pp['douyin']['scheduleAt'])
+        self.assertIsNone(norm_pp['bilibili']['scheduleAt'])
+        self.assertEqual(norm_pp['xhs']['scheduleAt']['formatted'], '2026-12-07 13:30')
+        self.assertEqual(norm_pp['wechat']['scheduleAt']['formatted'], '2026-12-07 13:30')
+        self.assertEqual(norm_pp['x']['scheduleAt']['formatted'], '2026-12-08 09:15')
+        self.assertEqual(norm_pp['x']['scheduleAt']['time12'], '9:15 AM')
+
+        # 超 14 天上限拦截
+        self.assertFalse(res['over14d']['ok'])
+        self.assertTrue(any('小红书' in e and '14 天' in e for e in res['over14d']['errors']))
+        self.assertTrue(any('抖音' in e and '14 天' in e for e in res['over14d']['errors']))
+
+        # finish 跳过时间窗校验放行
+        self.assertTrue(res['finishSkip']['ok'], res['finishSkip'])
 
 
 if __name__ == '__main__':

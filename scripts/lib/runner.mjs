@@ -14,6 +14,7 @@ import { DOUYIN_URL, douyinInspectAndInject, douyinFillAndSave, douyinReopenAndV
 import { BILI_URL, bilibiliInspectAndInject, bilibiliFillAndSave, bilibiliReopenAndVerify } from "./bilibili.mjs";
 import { WECHAT_URL, wechatInspectAndInject, wechatFillAndSave, wechatVerifyAndLabel } from "./wechat.mjs";
 import { X_URL, xInspectAndInject, xFillAndSave, xVerifyAndCompose } from "./x.mjs";
+import { applyPlatformSchedule } from "./schedule.mjs";
 import {
   IMAGE_PLATFORM_URLS,
   xhsImageInspectAndInject,
@@ -180,14 +181,29 @@ async function runPlatformVerify(task, key, page, job, isImageMode) {
     if (key === "wechat_mp") return wechatMpImageReopenAndVerify(page, job);
     if (key === "x") return xImageFillAndVerify(page, job);
     if (key === "bilibili") return { status: "ok", note: "B 站动态无草稿箱，已在填稿阶段保留原发布页交接。" };
-  } else {
-    if (key === "xhs") return xhsReopenAndVerify(page, job);
-    if (key === "douyin") return douyinReopenAndVerify(page, job);
-    if (key === "bilibili") return bilibiliReopenAndVerify(page, job);
-    if (key === "wechat") return wechatVerifyAndLabel(task, page, job);
-    if (key === "x") return xVerifyAndCompose(page, job);
+    return { status: "needs_agent_fallback", failedStep: "verify_dispatch", reason: `未知平台: ${key}` };
   }
-  return { status: "needs_agent_fallback", failedStep: "verify_dispatch", reason: `未知平台: ${key}` };
+
+  let res;
+  if (key === "xhs") res = await xhsReopenAndVerify(page, job);
+  else if (key === "douyin") res = await douyinReopenAndVerify(page, job);
+  else if (key === "bilibili") res = await bilibiliReopenAndVerify(page, job);
+  else if (key === "wechat") res = await wechatVerifyAndLabel(task, page, job);
+  else if (key === "x") res = await xVerifyAndCompose(page, job);
+  else return { status: "needs_agent_fallback", failedStep: "verify_dispatch", reason: `未知平台: ${key}` };
+
+  // 可选定时发布预填：严格在复开总检通过（且微信原页视频标注完成）之后的最后一步统一执行，绝不代点提交按钮
+  const scheduleSpec = job?.[key]?.scheduleAt || null;
+  if (res?.status === "ok" && scheduleSpec) {
+    const schedRes = await applyPlatformSchedule(key, page, scheduleSpec);
+    res.schedule = schedRes;
+    if (schedRes && schedRes.status !== "ok") {
+      res.status = schedRes.status || "needs_agent_fallback";
+      res.failedStep = schedRes.failedStep || "schedule";
+      res.issues = [...(res.issues || []), schedRes.reason || `${key} 定时发布预填失败`];
+    }
+  }
+  return res;
 }
 
 /**

@@ -71,6 +71,17 @@
 
 交接前关闭草稿列表、设置页等中间标签，确认留给 Jack 的 `handoffLabels` 中每个平台只保留最终可核对发布的编辑页。
 
+## 定时发布预填验收（可选 scheduleAt）
+
+当任务配置了 `scheduleAt` 时，统一在 Pass 2 复开验收（及微信视频号原页设好视频标注）之后执行预填，并逐平台严格回读（绝不点击任何最终提交按钮）：
+
+1. **小红书**：核对 `.post-time-wrapper input[type="checkbox"].checked === true`，且 `input.d-text` 精确等于目标 `YYYY-MM-DD HH:mm`（失焦后未被误关）。
+2. **抖音**：核对 `.schedule-part-V615Zn` 内定时 `<label data-checked="true">`，且 `input.semi-input` 精确等于目标 `YYYY-MM-DD HH:mm`（**严防 `<2` 小时触发静默回弹**）。
+3. **B 站**：核对 `.time-container .switch-container` 含 `active` 类，`.date-picker-date .date-show` 与 `.date-picker-timer .date-show` 分别精确等于目标日期与 5 分钟步长时刻。
+4. **微信视频号**：在 `wujie-app` shadowRoot 内核对「定时」单选已选中、`input[placeholder="请选择发表时间"]` 精确等于目标 `YYYY-MM-DD HH:mm`，**且同步复核原页视频标注仍保持预期值**（设完绝不再点已变灰的「保存草稿」）。
+5. **X（Media Studio）**：核对撰写弹窗内 `button.iOWTLxsI` 文本已从「定时发送排期」更新为目标日期时间（如 `12月7日 下午8:00`），右下角主提交按钮 `button.tweetbtn`（文案已变为「完成」）保持未点击，推文框仍留空或保留作者指定文案。
+6. **交付醒目提示**：汇报时须明示已预填的具体定时时间，并提醒作者微信视频号会话约 1–2 小时易过期，确认无误后建议尽早手动点击各端最终确认按钮。
+
 ## 续做与最终状态
 
 续做时，`already_ready` 表示本条已有完成证据，`resume_existing` 表示沿用当前选择或正在处理的上传，`injected` 仅记录本轮已投递文件。先核对编辑页或草稿，避免重复上传。
